@@ -13,7 +13,7 @@ export async function initializeSettings(extensionAPI) {
 
 export function createSettingsPanel() {
   return {
-    tabTitle: "Example Extension",
+    tabTitle: "Plexus Kanban",
     settings: [
       {
         id: SETTING_IDS.includeTimestamp,
@@ -22,7 +22,7 @@ export function createSettingsPanel() {
         action: {
           type: "switch",
           onChange: (event) => {
-            console.info("[example-extension] Include timestamp:", event.target.checked);
+            console.info("[plexus-kanban] Include timestamp:", event.target.checked);
           },
         },
       },

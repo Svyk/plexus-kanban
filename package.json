@@ -1,8 +1,8 @@
 {
-  "name": "roam-extension-template",
-  "version": "0.1.0",
+  "name": "plexus-kanban",
+  "version": "0.0.1",
   "private": true,
-  "description": "Zero-runtime-dependency template for Roam Depot extensions",
+  "description": "Plexus Kanban: a better board view over native Roam blocks",
   "type": "module",
   "main": "extension.js",
   "scripts": {

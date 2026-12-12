@@ -40,8 +40,8 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
   assert.equal(api.calls.filter(([name]) => name === "command:remove").length, 1);
   assert.deepEqual(api.calls.slice(0, 3), [
     ["setting:set", "include-timestamp", true],
-    ["panel:create", "Example Extension"],
-    ["command:add", "Example Extension: Say hello"],
+    ["panel:create", "Plexus Kanban"],
+    ["command:add", "Plexus Kanban: Say hello"],
   ]);
 });
 

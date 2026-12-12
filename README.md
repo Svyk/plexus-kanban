@@ -5,7 +5,7 @@ A public-ready, zero-runtime-dependency starting point for a Roam Depot extensio
 ## Start a new extension
 
 1. Create a repository from this GitHub template.
-2. Replace `roam-extension-template`, `Example Extension`, `example-extension`, and the package description.
+2. Replace `plexus-kanban`, `Plexus Kanban`, `plexus-kanban`, and the package description.
 3. Replace the example feature and settings while keeping the lifecycle boundary.
 4. Run `npm run check` with Node.js 20 or newer.
 5. Commit the generated root `extension.js`, `extension.css`, and `deploy/` artifacts.
