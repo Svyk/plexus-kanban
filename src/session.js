@@ -1,6 +1,9 @@
 import nativeChildren from "./source/native-children.js";
+import { withBoardLock } from "./write-lock.js";
 
 const registry = new Map();
+
+const keyOf = (model) => model.renderKey ?? model.fingerprint;
 
 class BoardSession {
   constructor(uid, { api, source }) {
@@ -10,13 +13,50 @@ class BoardSession {
     this.views = new Set();
     this.entity = `[:block/uid ${JSON.stringify(uid)}]`;
     this.model = source.read(uid, api);
+    this.listeners = new Map();
+    this.queue = Promise.resolve();
+    this.inflight = false;
+    this.dirty = false;
+    this.expected = null;
+    this.stats = { writes: 0, absorbed: 0, reconciled: 0, conflicts: 0, rollbacks: 0, locked: 0 };
+    this.testHooks = { beforeWrite: null };
     this.onChange = () => this.refresh();
     this.disposed = false;
     api.data.addPullWatch(source.pattern, this.entity, this.onChange);
   }
 
+  get readonly() {
+    return false;
+  }
+
+  on(event, fn) {
+    let set = this.listeners.get(event);
+    if (!set) this.listeners.set(event, (set = new Set()));
+    set.add(fn);
+    return () => set.delete(fn);
+  }
+
+  emit(event, payload) {
+    for (const fn of [...(this.listeners.get(event) ?? [])]) {
+      try {
+        fn(payload);
+      } catch (error) {
+        console.warn("[plexus-kanban] Listener failed", event, error);
+      }
+    }
+  }
+
+  paint() {
+    for (const view of [...this.views]) view.update(this.model);
+    this.emit("change", this.model);
+  }
+
   refresh() {
     if (this.disposed) return;
+    if (this.inflight) {
+      this.dirty = true;
+      return;
+    }
     let next;
     try {
       next = this.source.read(this.uid, this.api);
@@ -25,9 +65,121 @@ class BoardSession {
       return;
     }
     if (!next) return;
-    if (this.model && this.model.fingerprint === next.fingerprint) return;
+    const pending = this.expected != null;
+    if (this.model && keyOf(this.model) === keyOf(next)) {
+      if (pending && this.expected === keyOf(next)) {
+        this.expected = null;
+        this.stats.absorbed += 1;
+      }
+      return;
+    }
+    if (pending) {
+      this.expected = null;
+      this.stats.reconciled += 1;
+    }
     this.model = next;
-    for (const view of [...this.views]) view.update(next);
+    this.paint();
+  }
+
+  move(cardUid, toColumnUid, finalIndex) {
+    return this.enqueue((model) => this.source.planMove(model, cardUid, toColumnUid, finalIndex));
+  }
+
+  moveColumn(columnUid, finalIndex) {
+    return this.enqueue((model) => this.source.planMoveColumn(model, columnUid, finalIndex));
+  }
+
+  addCard(columnUid, finalIndex, string = "") {
+    const uid = this.newUid();
+    return this.enqueue((model) => this.source.planAdd(model, columnUid, finalIndex, string, uid), uid);
+  }
+
+  addColumn(finalIndex, title = "") {
+    const uid = this.newUid();
+    return this.enqueue((model) => this.source.planAddColumn(model, finalIndex, title, uid), uid);
+  }
+
+  newUid() {
+    return this.api.util?.generateUID?.() ?? `pk${Math.random().toString(36).slice(2, 9)}`;
+  }
+
+  enqueue(planner, uid) {
+    const run = this.queue.then(() => this.run(planner, uid));
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  async run(planner, uid) {
+    if (this.disposed) return { ok: false, reason: "failed" };
+    this.inflight = true;
+    try {
+      return await this.runWrite(planner, uid);
+    } finally {
+      this.inflight = false;
+      if (this.dirty) {
+        this.dirty = false;
+        setTimeout(() => this.refresh(), 0);
+      }
+    }
+  }
+
+  async runWrite(planner, uid) {
+    const plan = planner(this.model);
+    if (!plan) return { ok: false, reason: "noop" };
+
+    const before = this.model;
+    this.model = plan.apply(before);
+    this.expected = this.model.renderKey;
+    this.paint();
+
+    const fail = (reason, stat, message) => {
+      this.stats[stat] += 1;
+      this.expected = null;
+      if (message) this.emit("toast", { message });
+      return { ok: false, reason };
+    };
+
+    let outcome;
+    try {
+      for (const write of plan.writes) await this.testHooks.beforeWrite?.(write);
+      outcome = await withBoardLock(
+        `plexus-kanban:${this.api.graph?.name ?? ""}:${this.uid}`,
+        async () => {
+          const fresh = await this.source.read(this.uid, this.api);
+          if (!fresh || fresh.fingerprint !== before.fingerprint) return { conflict: fresh };
+          for (const write of plan.writes) await this.source.execute(write, this.api);
+          return {};
+        },
+        globalThis.navigator,
+      );
+    } catch (error) {
+      console.warn("[plexus-kanban] Write failed", this.uid, error);
+      this.model = before;
+      this.paint();
+      const result = fail("failed", "rollbacks", "Couldn't save to Roam; reloaded the board.");
+      this.inflight = false;
+      this.refresh();
+      return result;
+    }
+
+    if (!outcome.acquired) {
+      this.model = before;
+      this.paint();
+      const result = fail("locked", "locked");
+      this.inflight = false;
+      this.refresh();
+      return result;
+    }
+    if ("conflict" in outcome.value) {
+      const fresh = outcome.value.conflict;
+      this.model = fresh ?? before;
+      this.paint();
+      return fail("conflict", "conflicts", "Board changed elsewhere; reloaded. Try again.");
+    }
+    this.stats.writes += 1;
+    this.dirty = false;
+    setTimeout(() => this.refresh(), 0);
+    return uid ? { ok: true, uid } : { ok: true };
   }
 
   addView(view) {
@@ -73,4 +225,8 @@ export function disposeAllSessions() {
 
 export function sessionCount() {
   return registry.size;
+}
+
+export function sessionFor(uid) {
+  return registry.get(uid) ?? null;
 }

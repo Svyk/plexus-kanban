@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { boardFromPull, fingerprint, isBoardString } from "../src/model/board.js";
+import { boardFromPull, fingerprint, indexOfCard, indexOfColumn, isBoardString, renderKey } from "../src/model/board.js";
 
 const card = (uid, string, order, children) => ({
   ":block/uid": uid,
@@ -93,4 +93,31 @@ test("fingerprint tracks structure and text", () => {
   const rename = probe();
   rename[":block/children"][1][":block/string"] = "In progress";
   assert.notEqual(boardFromPull(rename).fingerprint, base);
+});
+
+test("renderKey adds child counts and open state, fingerprint ignores them", () => {
+  const base = boardFromPull(probe());
+  assert.equal(base.renderKey, renderKey(base));
+
+  const extra = probe();
+  extra[":block/children"][0][":block/children"][1][":block/children"] = [card("X1", "{{[[TODO]]}} sub", 0)];
+  const withChild = boardFromPull(extra);
+  assert.equal(withChild.fingerprint, base.fingerprint);
+  assert.notEqual(withChild.renderKey, base.renderKey);
+
+  const closed = probe();
+  closed[":block/children"][1][":block/children"][0][":block/open"] = false;
+  const closedModel = boardFromPull(closed);
+  assert.equal(closedModel.fingerprint, base.fingerprint);
+  assert.notEqual(closedModel.renderKey, base.renderKey);
+});
+
+test("indexOfCard and indexOfColumn", () => {
+  const model = boardFromPull(probe());
+  const hit = indexOfCard(model, "B2");
+  assert.deepEqual([hit.columnIndex, hit.cardIndex, hit.column.title, hit.card.uid], [1, 1, "Doing", "B2"]);
+  assert.equal(indexOfCard(model, "nope"), null);
+  const col = indexOfColumn(model, "-yXJ0-zGp");
+  assert.deepEqual([col.columnIndex, col.column.title], [2, "Done"]);
+  assert.equal(indexOfColumn(model, "nope"), null);
 });

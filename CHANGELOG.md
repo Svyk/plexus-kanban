@@ -7,6 +7,10 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 ### Added
 
 - M1: read view over native boards, flash guard, outline collapse once, clean unload.
+- M2: edit cards and column titles with Roam's own editor; Enter adds a card below, Escape selects the card.
+- M2: drag cards and columns; drags carry `roam/block-uid-list`, and outside block drops become `((uid))` cards.
+- M2: keyboard selection and moves (arrows, H J K L, Shift/Alt+Shift moves, N, Shift+N, C).
+- M2: add-card and add-column buttons; serialized writes with a conflict check, echo absorption and a cross-tab lock. Every move is one Roam undo step.
 
 ## [0.0.1] - 2026-12-12 — scaffold
 

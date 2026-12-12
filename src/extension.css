@@ -8,6 +8,7 @@
   --pk-column-fg: var(--kanban-column-font-color, inherit);
   --pk-card-fg: var(--kanban-card-font-color, inherit);
   --pk-border: var(--pk-border-fallback);
+  position: relative;
   display: block;
   width: 100%;
   box-sizing: border-box;
@@ -72,10 +73,137 @@ body.bt-theme-dark .pk-root {
 }
 
 .pk-root .pk-card {
+  cursor: text;
   padding: 8px;
   border: 1px solid var(--pk-border);
   border-radius: 6px;
   background: var(--pk-card-bg);
   color: var(--pk-card-fg);
   overflow-wrap: anywhere;
+}
+
+.pk-root .pk-column-header,
+.pk-root .pk-card {
+  outline: none;
+}
+
+.pk-root .pk-column-header:focus,
+.pk-root .pk-column-header:focus-visible,
+.pk-root .pk-card:focus,
+.pk-root .pk-card:focus-visible {
+  outline: 2px solid var(--pk-accent, #2d72d2);
+  outline-offset: 1px;
+}
+
+.pk-root .pk-column-header {
+  border-radius: 4px;
+}
+
+.pk-root .pk-column-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: text;
+}
+
+.pk-root .pk-card-body {
+  min-height: 1.4em;
+  cursor: text;
+}
+
+.pk-root .pk-dragging {
+  opacity: 0.4;
+}
+
+.pk-root .pk-cards {
+  position: relative;
+}
+
+.pk-root .pk-columns {
+  position: relative;
+}
+
+.pk-root .pk-drop-indicator {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--pk-accent, #2d72d2);
+  pointer-events: none;
+}
+
+.pk-root .pk-column-drop-indicator {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--pk-accent, #2d72d2);
+  pointer-events: none;
+}
+
+.pk-root .pk-add-card,
+.pk-root .pk-add-column {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 4px 2px;
+}
+
+.pk-root .pk-add-card {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.pk-root .pk-add-column {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  white-space: nowrap;
+  padding: 8px 6px;
+}
+
+.pk-root .pk-add-card:hover,
+.pk-root .pk-add-card:focus-visible,
+.pk-root .pk-add-column:hover,
+.pk-root .pk-add-column:focus-visible {
+  opacity: 1;
+}
+
+.pk-root .pk-toast {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  max-width: 320px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: rgba(16, 22, 26, 0.9);
+  color: #ffffff;
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pk-root .pk-toast[hidden] {
+  display: none;
+}
+
+.pk-root .pk-editor {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pk-root .pk-editor .controls,
+.pk-root .pk-editor .rm-bullet {
+  display: none;
+}
+
+.pk-root .pk-editor .rm-block-main {
+  padding-left: 0;
+  margin-left: 0;
 }

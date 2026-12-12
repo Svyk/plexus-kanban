@@ -10,7 +10,7 @@ export function isBoardString(string) {
 
 const byOrder = (a, b) => (a[":block/order"] ?? 0) - (b[":block/order"] ?? 0);
 
-function markerOf(string) {
+export function markerOf(string) {
   const state = todoState(string);
   if (!state) return null;
   return state === DONE_COLUMN ? "DONE" : "TODO";
@@ -56,6 +56,32 @@ export function fingerprint(model) {
   ]));
 }
 
+export function renderKey(model) {
+  return JSON.stringify([
+    fingerprint(model),
+    model.columns.map((column) => column.cards.map((card) => [
+      card.childCount,
+      card.childTodo.done,
+      card.childTodo.total,
+      card.open,
+    ])),
+  ]);
+}
+
+export function indexOfColumn(model, uid) {
+  const columnIndex = model.columns.findIndex((column) => column.uid === uid);
+  return columnIndex < 0 ? null : { columnIndex, column: model.columns[columnIndex] };
+}
+
+export function indexOfCard(model, uid) {
+  for (let columnIndex = 0; columnIndex < model.columns.length; columnIndex += 1) {
+    const column = model.columns[columnIndex];
+    const cardIndex = column.cards.findIndex((card) => card.uid === uid);
+    if (cardIndex >= 0) return { columnIndex, cardIndex, column, card: column.cards[cardIndex] };
+  }
+  return null;
+}
+
 export function boardFromPull(pull) {
   if (!pull) return null;
   const columns = [...(pull[":block/children"] ?? [])].sort(byOrder).map(columnFrom);
@@ -65,7 +91,9 @@ export function boardFromPull(pull) {
     open: pull[":block/open"] !== false,
     columns,
     fingerprint: "",
+    renderKey: "",
   };
   model.fingerprint = fingerprint(model);
+  model.renderKey = renderKey(model);
   return model;
 }

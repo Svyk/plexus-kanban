@@ -1,6 +1,6 @@
 import { isBoardString } from "./model/board.js";
 import { BoardView } from "./view.js";
-import { disposeAllSessions, getSession, sessionCount } from "./session.js";
+import { disposeAllSessions, getSession, sessionCount, sessionFor } from "./session.js";
 
 export const GUARD_CSS = ".kanban-board:not(.pk-native):not(.pk-claimed){visibility:hidden}.kanban-board.pk-claimed{display:none}";
 
@@ -33,6 +33,10 @@ export function surfaceOf(el) {
 
 export function shouldCollapse({ open, surface, flag }) {
   return open === true && surface !== "preview" && (flag === null || flag === undefined);
+}
+
+export function viewOptions({ nativeBoard, model, surface, api, session }) {
+  return { nativeBoard, model, surface, api, session, readOnly: surface === "preview" };
 }
 
 export function installDiscovery(lifecycle, {
@@ -103,7 +107,7 @@ export function installDiscovery(lifecycle, {
       session = getSession(uid, { api });
       if (!session.model) throw new Error("board model unavailable");
       const surface = surfaceOf(el);
-      view = new BoardView({ nativeBoard: el, model: session.model, surface, api });
+      view = new BoardView(viewOptions({ nativeBoard: el, model: session.model, surface, api, session }));
       session.addView(view);
       el.classList.add("pk-claimed");
       entries.set(el, { view, session, uid });
@@ -160,7 +164,7 @@ export function installDiscovery(lifecycle, {
   };
 
   globalThis.__PLEXUS_KANBAN_VERSION = version;
-  globalThis.__PK_DIAG = { version, views: () => entries.size, sessions: () => sessionCount() };
+  globalThis.__PK_DIAG = { version, views: () => entries.size, sessions: () => sessionCount(), session: (uid) => sessionFor(uid) };
   lifecycle.add(releaseAll);
   lifecycle.observer(new Observer(scanAdded), doc.body, { childList: true, subtree: true });
   for (const board of doc.querySelectorAll(".kanban-board")) claimBoard(board);
