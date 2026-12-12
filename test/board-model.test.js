@@ -121,3 +121,83 @@ test("indexOfCard and indexOfColumn", () => {
   assert.deepEqual([col.columnIndex, col.column.title], [2, "Done"]);
   assert.equal(indexOfColumn(model, "nope"), null);
 });
+
+// ---- M3: chips ----
+
+import { BOARD_PATTERN, dueLabel } from "../src/model/board.js";
+import { planAddColumns } from "../src/model/plan.js";
+
+const chipBoard = (cardRaw) => ({
+  ":block/uid": "B", ":block/string": "{{[[kanban]]}}", ":block/open": true,
+  ":block/children": [{ ":block/uid": "C", ":block/string": "To do", ":block/order": 0, ":block/children": [cardRaw] }],
+});
+const firstCard = (m) => m.columns[0].cards[0];
+
+test("pattern asks for refs on cards", () => {
+  assert.ok(BOARD_PATTERN.includes("{:block/_refs [:block/uid]}"));
+});
+
+test("refCount counts reverse refs", () => {
+  const raw = { ...card("X", "x", 0), ":block/_refs": [{ ":block/uid": "r1" }, { ":block/uid": "r2" }] };
+  assert.equal(firstCard(boardFromPull(chipBoard(raw))).refCount, 2);
+  assert.equal(firstCard(boardFromPull(chipBoard(card("X", "x", 0)))).refCount, 0);
+});
+
+test("due comes from the first BT_attrDue child", () => {
+  const raw = card("X", "{{[[TODO]]}} x", 0, [
+    card("n", "note", 0),
+    card("d", "BT_attrDue:: [[October 5th, 2026]]", 1),
+    card("d2", "BT_attrDue:: [[May 1st, 2027]]", 2),
+  ]);
+  assert.deepEqual(firstCard(boardFromPull(chipBoard(raw))).due, { raw: "[[October 5th, 2026]]", label: "Oct 5" });
+  assert.equal(firstCard(boardFromPull(chipBoard(card("X", "x", 0, [card("n", "note", 0)])))).due, null);
+  assert.equal(dueLabel("[[December 22nd, 2026]]"), "Dec 22");
+  assert.equal(dueLabel("[[Someday]]"), "Someday");
+  assert.equal(dueLabel("Next week"), "Next week");
+});
+
+test("status from tag text, or from an injected statusOf", () => {
+  const bracket = card("X", "do it #[[task-status/Blocked]]", 0);
+  const plain = card("X", "do it #task-status/Waiting", 0);
+  assert.equal(firstCard(boardFromPull(chipBoard(bracket))).status, "Blocked");
+  assert.equal(firstCard(boardFromPull(chipBoard(plain))).status, "Waiting");
+  assert.equal(firstCard(boardFromPull(chipBoard(card("X", "plain", 0)))).status, null);
+  const hooked = boardFromPull(chipBoard(bracket), { statusOf: () => "Custom" });
+  assert.equal(firstCard(hooked).status, "Custom");
+  assert.equal(firstCard(boardFromPull(chipBoard(bracket), { statusOf: () => null })).status, null);
+  assert.equal(firstCard(boardFromPull(chipBoard(bracket), { statusOf: () => undefined })).status, "Blocked");
+});
+
+test("renderKey changes with chip data, fingerprint does not", () => {
+  const base = boardFromPull(chipBoard(card("X", "x", 0)));
+  const withDue = boardFromPull(chipBoard(card("X", "x", 0, [card("d", "BT_attrDue:: [[October 5th, 2026]]", 0)])));
+  const withRefs = boardFromPull(chipBoard({ ...card("X", "x", 0), ":block/_refs": [{ ":block/uid": "r" }] }));
+  const withStatus = boardFromPull(chipBoard(card("X", "x", 0)), { statusOf: () => "Blocked" });
+  for (const other of [withDue, withRefs, withStatus]) assert.notEqual(other.renderKey, base.renderKey);
+  assert.equal(withRefs.fingerprint, base.fingerprint);
+  assert.equal(withStatus.fingerprint, base.fingerprint);
+  assert.equal(renderKey(base), base.renderKey);
+});
+
+test("planAddColumns writes one markdown block and inserts provisional columns", () => {
+  const m = boardFromPull(chipBoard(card("X", "x", 0)));
+  const plan = planAddColumns(m, ["To do", "Do\ning", "Done"], ["p1", "p2", "p3"]);
+  assert.deepEqual(plan.writes, [{ op: "markdown", parent: "B", order: "last", markdown: "- To do\n- Do ing\n- Done", uids: ["p1", "p2", "p3"] }]);
+  const next = plan.apply(m);
+  assert.deepEqual(next.columns.map((c) => [c.uid, c.title, c.order]), [["C", "To do", 0], ["p1", "To do", 1], ["p2", "Do ing", 2], ["p3", "Done", 3]]);
+  assert.notEqual(next.fingerprint, m.fingerprint);
+  assert.equal(planAddColumns(m, [], []), null);
+  assert.equal(planAddColumns(m, ["a"], []), null);
+});
+
+test("Better Tasks attribute children are not counted as card children", () => {
+  const model = boardFromPull({ ":block/uid": "B", ":block/string": "{{[[kanban]]}}", ":block/children": [
+    { ":block/uid": "c", ":block/string": "Col", ":block/order": 0, ":block/children": [
+      { ":block/uid": "k", ":block/string": "{{[[DONE]]}} Task", ":block/order": 0, ":block/children": [
+        { ":block/uid": "a", ":block/string": "BT_attrCompleted:: [[December 12th, 2026]]" },
+        { ":block/uid": "n", ":block/string": "a note" },
+      ] },
+    ] },
+  ] });
+  assert.equal(model.columns[0].cards[0].childCount, 1);
+});

@@ -94,9 +94,298 @@ function todoState(string) {
   if (!hit) return "";
   return hit[1] === "DONE" ? DONE_COLUMN : TODO_FIELD;
 }
+function withMarker(string, column) {
+  const mark = column === DONE_COLUMN ? "{{[[DONE]]}}" : "{{[[TODO]]}}";
+  const current = String(string || "");
+  if (MARK.test(current)) return current.replace(MARK, mark);
+  return current.trim() ? `${mark} ${current}` : mark;
+}
+
+// src/bindings.js
+var REGISTRY = "RoamExtensionTools";
+var ENTRY = "better-tasks";
+var STATUS_PREFIX = "status:";
+function createBindings({ win = globalThis.window ?? globalThis, api = globalThis.roamAlphaAPI } = {}) {
+  const btTool = (name) => {
+    let list = null;
+    try {
+      list = win?.[REGISTRY]?.[ENTRY]?.tools;
+    } catch {
+      list = null;
+    }
+    let found = null;
+    if (Array.isArray(list)) found = list.find((tool) => tool?.name === name) ?? null;
+    else if (list && typeof list === "object") found = list[name] ?? null;
+    return found && typeof found.execute === "function" ? found : null;
+  };
+  const tst = () => {
+    try {
+      return win?.RoamTaskStatusTags ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const statusNames = () => {
+    try {
+      return (tst()?.statuses?.() ?? []).map((status) => status?.name).filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  return {
+    available() {
+      return { bt: Boolean(btTool("bt_modify")), tst: Boolean(tst()), statuses: statusNames() };
+    },
+    async apply(binding, card) {
+      if (!binding || !card) return { ok: false, reason: "no-binding" };
+      if (binding === "done") {
+        const tool = btTool("bt_modify");
+        if (tool) {
+          try {
+            const result = await tool.execute({ uid: card.uid, status: "DONE" });
+            if (result && typeof result === "object" && result.error) return { ok: false, reason: String(result.error) };
+            return { ok: true };
+          } catch (error) {
+            return { ok: false, reason: String(error?.message || error) };
+          }
+        }
+        if (card.marker === "DONE") return { ok: true };
+        if (card.marker !== "TODO") return { ok: false, reason: "not-a-task" };
+        try {
+          await api.data.block.update({ block: { uid: card.uid, string: withMarker(card.string, DONE_COLUMN) } });
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, reason: String(error?.message || error) };
+        }
+      }
+      if (typeof binding === "string" && binding.startsWith(STATUS_PREFIX)) {
+        if (!card.marker) return { ok: false, reason: "not-a-task" };
+        const tags = tst();
+        if (typeof tags?.setStatus !== "function") return { ok: false, reason: "unavailable" };
+        try {
+          const result = await tags.setStatus(card.uid, binding.slice(STATUS_PREFIX.length));
+          const status = result?.status;
+          if (status === "updated" || status === "unchanged") return { ok: true };
+          return { ok: false, reason: result?.reason || status || "failed" };
+        } catch (error) {
+          return { ok: false, reason: String(error?.message || error) };
+        }
+      }
+      return { ok: false, reason: "unknown-binding" };
+    }
+  };
+}
+
+// src/metadata.js
+var METADATA_TITLE = "roam/plexus-kanban/metadata";
+var SCHEMA = 1;
+var BOARD_KEY = "plexus-kanban/board::";
+var WATCH_PATTERN = "[:block/uid {:block/children [:block/uid :block/string {:block/children [:block/uid :block/string]}]}]";
+var WATCH_ENTITY = `[:node/title ${JSON.stringify(METADATA_TITLE)}]`;
+var BOOT_QUERY = `[:find (pull ?b [:block/uid :block/string {:block/children [:block/uid :block/string]}]) :where [?p :node/title ${JSON.stringify(METADATA_TITLE)}] [?b :block/page ?p] [?b :block/string ?s] [(clojure.string/starts-with? ?s "${BOARD_KEY}")]]`;
+var defaults = () => ({ fullWidth: false, native: false, wip: {}, bind: {}, collapsed: [], cardChildren: "count" });
+var isPlainObject = (value) => value != null && typeof value === "object" && !Array.isArray(value);
+function mergeView(stored) {
+  const view = defaults();
+  if (!isPlainObject(stored)) return view;
+  if (typeof stored.fullWidth === "boolean") view.fullWidth = stored.fullWidth;
+  if (typeof stored.native === "boolean") view.native = stored.native;
+  if (isPlainObject(stored.wip)) view.wip = { ...stored.wip };
+  if (isPlainObject(stored.bind)) view.bind = { ...stored.bind };
+  if (Array.isArray(stored.collapsed)) view.collapsed = stored.collapsed.filter((uid) => typeof uid === "string");
+  if (typeof stored.cardChildren === "string") view.cardChildren = stored.cardChildren;
+  return view;
+}
+var field = (raw, name) => raw?.[`:block/${name}`] ?? raw?.[name];
+function parseRecord(raw) {
+  const head = String(field(raw, "string") ?? "");
+  const boardUid = head.slice(BOARD_KEY.length).trim();
+  if (!boardUid) return null;
+  const record = { boardUid, blockUid: field(raw, "uid"), schemaUid: null, viewUid: null, view: defaults(), readonly: false };
+  let schema = SCHEMA;
+  let viewText = null;
+  for (const child of field(raw, "children") ?? []) {
+    const string = String(field(child, "string") ?? "");
+    if (string.startsWith("schema::")) {
+      record.schemaUid = field(child, "uid");
+      schema = Number(string.slice(8).trim());
+    } else if (string.startsWith("view::")) {
+      record.viewUid = field(child, "uid");
+      viewText = string.slice(6).trim();
+    }
+  }
+  if (!Number.isFinite(schema) || schema > SCHEMA) record.readonly = true;
+  if (viewText != null) {
+    try {
+      const parsed = JSON.parse(viewText);
+      if (!isPlainObject(parsed)) throw new TypeError("view is not an object");
+      record.view = mergeView(parsed);
+    } catch {
+      record.readonly = true;
+    }
+  }
+  return record;
+}
+var serialize = (view) => JSON.stringify(view);
+function prune(view, live) {
+  if (!Array.isArray(live)) return view;
+  const keep = new Set(live);
+  const only = (map) => Object.fromEntries(Object.entries(map).filter(([uid]) => keep.has(uid)));
+  return { ...view, wip: only(view.wip), bind: only(view.bind), collapsed: view.collapsed.filter((uid) => keep.has(uid)) };
+}
+function createMetadata({ api = globalThis.roamAlphaAPI } = {}) {
+  const records = /* @__PURE__ */ new Map();
+  const listeners = /* @__PURE__ */ new Set();
+  const chains = /* @__PURE__ */ new Map();
+  let watching = false;
+  let disposed = false;
+  let pending = 0;
+  let pagePromise = null;
+  const emit = (payload) => {
+    for (const fn of [...listeners]) {
+      try {
+        fn(payload);
+      } catch (error) {
+        console.warn("[plexus-kanban] Metadata listener failed", error);
+      }
+    }
+  };
+  const snapshot = () => JSON.stringify([...records.values()].map((r) => [r.boardUid, r.readonly, serialize(r.view)]).sort());
+  const readAll = () => {
+    const rows = api.data.q(BOOT_QUERY) ?? [];
+    const next = /* @__PURE__ */ new Map();
+    for (const row of rows) {
+      const raw = Array.isArray(row) ? row[0] : row;
+      const record = raw ? parseRecord(raw) : null;
+      if (record && !next.has(record.boardUid)) next.set(record.boardUid, record);
+    }
+    return next;
+  };
+  const onWatch = () => {
+    if (disposed || pending > 0) return;
+    const before = snapshot();
+    let next;
+    try {
+      next = readAll();
+    } catch (error) {
+      console.warn("[plexus-kanban] Metadata re-read failed", error);
+      return;
+    }
+    records.clear();
+    for (const [uid, record] of next) records.set(uid, record);
+    if (snapshot() !== before) emit({ reason: "external" });
+  };
+  const startWatch = () => {
+    if (watching || disposed) return;
+    try {
+      api.data.addPullWatch(WATCH_PATTERN, WATCH_ENTITY, onWatch);
+      watching = true;
+    } catch (error) {
+      console.warn("[plexus-kanban] Metadata watch failed", error);
+    }
+  };
+  try {
+    for (const [uid, record] of readAll()) records.set(uid, record);
+    if (api.data.pull("[:block/uid]", [":node/title", METADATA_TITLE])) startWatch();
+  } catch (error) {
+    console.warn("[plexus-kanban] Metadata boot read failed", error);
+  }
+  const newUid = () => api.util?.generateUID?.() ?? `pk${Math.random().toString(36).slice(2, 9)}`;
+  const ensurePage = () => {
+    pagePromise ?? (pagePromise = (async () => {
+      let page = api.data.pull("[:block/uid]", [":node/title", METADATA_TITLE]);
+      if (!page) {
+        await api.data.page.create({ page: { title: METADATA_TITLE } });
+        page = api.data.pull("[:block/uid]", [":node/title", METADATA_TITLE]);
+      }
+      if (!page) throw new Error("metadata page unavailable");
+      return page[":block/uid"];
+    })());
+    pagePromise.catch(() => {
+      pagePromise = null;
+    });
+    return pagePromise;
+  };
+  const persist = async (boardUid) => {
+    const record = records.get(boardUid);
+    if (!record) return;
+    const text = `view:: ${serialize(record.view)}`;
+    if (record.viewUid) {
+      await api.data.block.update({ block: { uid: record.viewUid, string: text } });
+      return;
+    }
+    const pageUid = await ensurePage();
+    const blockUid = newUid();
+    const schemaUid = newUid();
+    const viewUid = newUid();
+    await api.data.block.create({ location: { "parent-uid": pageUid, order: "last" }, block: { uid: blockUid, string: `${BOARD_KEY} ${boardUid}` } });
+    await api.data.block.create({ location: { "parent-uid": blockUid, order: 0 }, block: { uid: schemaUid, string: `schema:: ${SCHEMA}` } });
+    await api.data.block.create({ location: { "parent-uid": blockUid, order: 1 }, block: { uid: viewUid, string: text } });
+    Object.assign(record, { blockUid, schemaUid, viewUid });
+    startWatch();
+  };
+  return {
+    get(boardUid) {
+      const record = records.get(boardUid);
+      if (!record) return { ...defaults(), readonly: false };
+      return { ...mergeView(record.view), readonly: record.readonly };
+    },
+    async set(boardUid, patch, { liveColumnUids } = {}) {
+      if (disposed) return { ok: false, reason: "disposed" };
+      let record = records.get(boardUid);
+      if (record?.readonly) return { ok: false, reason: "schema" };
+      const current = record ? record.view : defaults();
+      const next = prune({ ...current, ...patch }, liveColumnUids);
+      const changed = serialize(next) !== serialize(current);
+      if (!record) {
+        record = { boardUid, blockUid: null, schemaUid: null, viewUid: null, view: next, readonly: false };
+        records.set(boardUid, record);
+      } else {
+        record.view = next;
+      }
+      if (!changed && record.viewUid) return { ok: true };
+      if (changed) emit({ boardUid, reason: "set" });
+      pending += 1;
+      const run = (chains.get(boardUid) ?? Promise.resolve()).then(() => persist(boardUid));
+      chains.set(boardUid, run.catch(() => {
+      }));
+      try {
+        await run;
+        return { ok: true };
+      } catch (error) {
+        console.warn("[plexus-kanban] Metadata write failed", boardUid, error);
+        return { ok: false, reason: "failed" };
+      } finally {
+        pending -= 1;
+      }
+    },
+    on(event, fn) {
+      if (event !== "change") return () => {
+      };
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    boards() {
+      return [...records.keys()];
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      if (watching) {
+        try {
+          api.data.removePullWatch(WATCH_PATTERN, WATCH_ENTITY, onWatch);
+        } catch (error) {
+          console.warn("[plexus-kanban] Metadata watch cleanup failed", error);
+        }
+        watching = false;
+      }
+    }
+  };
+}
 
 // src/model/board.js
-var BOARD_PATTERN = "[:block/uid :block/string :block/open {:block/children [:block/uid :block/string :block/order {:block/children [:block/uid :block/string :block/order :block/open {:block/children [:block/uid :block/string]}]}]}]";
+var BOARD_PATTERN = "[:block/uid :block/string :block/open {:block/children [:block/uid :block/string :block/order {:block/children [:block/uid :block/string :block/order :block/open {:block/_refs [:block/uid]} {:block/children [:block/uid :block/string]}]}]}]";
 var BOARD_STRING = /\{\{\s*(\[\[)?kanban(\]\])?\s*\}\}/i;
 function isBoardString(string) {
   return BOARD_STRING.test(String(string || ""));
@@ -107,7 +396,35 @@ function markerOf(string) {
   if (!state) return null;
   return state === DONE_COLUMN ? "DONE" : "TODO";
 }
-function cardFrom(raw) {
+var DUE_CHILD = /^BT_attrDue::\s*(.+)$/;
+var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var DATE_TITLE = new RegExp(`^(${MONTHS.join("|")}) (\\d{1,2})(?:st|nd|rd|th), (\\d{4})$`);
+var STATUS_BRACKET = /#\[\[task-status\/([^\]]+)\]\]/;
+var STATUS_PLAIN = /#task-status\/(\S+)/;
+function dueLabel(raw) {
+  const title = String(raw).trim().replace(/^\[\[/, "").replace(/\]\]$/, "");
+  const hit = DATE_TITLE.exec(title);
+  return hit ? `${hit[1].slice(0, 3)} ${Number(hit[2])}` : title;
+}
+function dueOf(children) {
+  for (const child of children) {
+    const hit = DUE_CHILD.exec(child[":block/string"] ?? "");
+    if (hit) {
+      const raw = hit[1].trim();
+      return { raw, label: dueLabel(raw) };
+    }
+  }
+  return null;
+}
+function statusFrom(string, statusOf) {
+  if (typeof statusOf === "function") {
+    const hooked = statusOf(string);
+    if (hooked !== void 0) return hooked ?? null;
+  }
+  const hit = STATUS_BRACKET.exec(string) ?? STATUS_PLAIN.exec(string);
+  return hit ? hit[1] : null;
+}
+function cardFrom(raw, statusOf) {
   const string = raw[":block/string"] ?? "";
   const children = raw[":block/children"] ?? [];
   const childTodo = { done: 0, total: 0 };
@@ -122,13 +439,16 @@ function cardFrom(raw) {
     string,
     order: raw[":block/order"] ?? 0,
     open: raw[":block/open"] !== false,
-    childCount: children.length,
+    childCount: children.filter((child) => !/^BT_attr\w*::/.test(child[":block/string"] ?? "")).length,
     childTodo,
-    marker: markerOf(string)
+    marker: markerOf(string),
+    status: statusFrom(string, statusOf),
+    due: dueOf(children),
+    refCount: (raw[":block/_refs"] ?? []).length
   };
 }
-function columnFrom(raw) {
-  const cards = [...raw[":block/children"] ?? []].sort(byOrder).map(cardFrom);
+function columnFrom(raw, statusOf) {
+  const cards = [...raw[":block/children"] ?? []].sort(byOrder).map((card) => cardFrom(card, statusOf));
   return {
     uid: raw[":block/uid"],
     title: raw[":block/string"] ?? "",
@@ -151,7 +471,10 @@ function renderKey(model) {
       card.childCount,
       card.childTodo.done,
       card.childTodo.total,
-      card.open
+      card.open,
+      card.status,
+      card.due?.raw ?? null,
+      card.refCount
     ]))
   ]);
 }
@@ -167,9 +490,9 @@ function indexOfCard(model, uid) {
   }
   return null;
 }
-function boardFromPull(pull) {
+function boardFromPull(pull, { statusOf } = {}) {
   if (!pull) return null;
-  const columns = [...pull[":block/children"] ?? []].sort(byOrder).map(columnFrom);
+  const columns = [...pull[":block/children"] ?? []].sort(byOrder).map((column) => columnFrom(column, statusOf));
   const model = {
     uid: pull[":block/uid"],
     string: pull[":block/string"] ?? "",
@@ -189,10 +512,10 @@ var COLUMN_MIME = "application/x-plexus-kanban-column";
 var ROAM_PARENTS_MIME = "roam/block-uid-list-only-parents";
 var ROAM_LIST_MIME = "roam/block-uid-list";
 var dragState = { card: null, column: null };
-function dropIndex(midpoints, position) {
+function dropIndex(midpoints, position2) {
   let index = 0;
   for (const midpoint of midpoints) {
-    if (position > midpoint) index += 1;
+    if (position2 > midpoint) index += 1;
     else break;
   }
   return index;
@@ -290,6 +613,7 @@ function attachDrag(view) {
     const skip = dragged();
     const cardsEl = columnEl.querySelector(".pk-cards");
     const cards = [...cardsEl.querySelectorAll(".pk-card")].filter((el) => el.dataset.uid !== skip);
+    if (columnEl.classList.contains("pk-collapsed")) return { index: cards.length, rects: [], cardsEl };
     const rects = cards.map((el) => el.getBoundingClientRect());
     const index = dropIndex(rects.map((r) => (r.top + r.bottom) / 2), event.clientY);
     return { index, rects, cardsEl };
@@ -595,6 +919,7 @@ function keyAction(event, ctx = {}) {
   if (event.key === "Escape") return { type: "clear" };
   if (event.key === "Enter" && !shift && !alt) return { type: mode === "header" ? "edit-title" : "edit" };
   if (event.code === "KeyC" && !shift && !alt) return { type: "add-column" };
+  if ((event.code === "Slash" || event.key === "/") && !shift && !alt) return { type: "filter" };
   const direction = directionOf(event);
   if (mode === "header") {
     if (!direction) return null;
@@ -607,6 +932,7 @@ function keyAction(event, ctx = {}) {
     if (dir2 === "left" || dir2 === "right") return { type: "select-adjacent", delta: dirValue(dir2) };
     return null;
   }
+  if (event.code === "Space" && !shift && !alt) return { type: "toggle-children" };
   if (event.code === "KeyN" && !alt) return { type: "add-card", where: shift ? "top" : "below" };
   if (!direction) return null;
   const { dir, letter } = direction;
@@ -626,12 +952,104 @@ function keyAction(event, ctx = {}) {
   return null;
 }
 
+// src/view/chips.js
+var MONTHS2 = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+var DATE_RE = /([A-Z][a-z]+) (\d{1,2})(?:st|nd|rd|th), (\d{4})/;
+function parseRoamDate(raw) {
+  const match = DATE_RE.exec(String(raw ?? ""));
+  if (!match) return null;
+  const month = MONTHS2.indexOf(match[1]);
+  if (month < 0) return null;
+  return new Date(Number(match[3]), month, Number(match[2]));
+}
+function isOverdue(due, today) {
+  const date = parseRoamDate(due?.raw);
+  if (!date) return false;
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  return date < start;
+}
+function isDone(card) {
+  return card?.marker === "DONE";
+}
+function chipsFor(card, today = /* @__PURE__ */ new Date()) {
+  const chips = [];
+  if (card.marker === "TODO" || card.marker === "DONE") {
+    chips.push({ kind: "marker", text: card.marker, done: card.marker === "DONE" });
+  }
+  if (card.status) chips.push({ kind: "status", text: String(card.status) });
+  if (card.due?.label) {
+    chips.push({ kind: "due", text: card.due.label, overdue: !isDone(card) && isOverdue(card.due, today) });
+  }
+  if (card.childTodo?.total > 0) {
+    chips.push({ kind: "children", text: `${card.childTodo.done}/${card.childTodo.total}` });
+  } else if (card.childCount > 0) {
+    chips.push({ kind: "children", text: String(card.childCount) });
+  }
+  if (card.refCount > 0) chips.push({ kind: "refs", text: `↗ ${card.refCount}` });
+  return chips;
+}
+
+// src/view/filter.js
+function matchesFilter(string, query) {
+  const needle = String(query ?? "").trim().toLowerCase();
+  if (!needle) return true;
+  return String(string ?? "").toLowerCase().includes(needle);
+}
+function escapeStep({ filterQuery, hasSelection }) {
+  if (filterQuery) return "clear-filter";
+  return hasSelection ? "clear-selection" : "none";
+}
+
+// src/view/column.js
+function wipState(count, limit) {
+  const n = Number(limit);
+  if (!Number.isFinite(n) || n <= 0) return { text: String(count), over: false };
+  return { text: `${count}/${n}`, over: count > n };
+}
+function parseWipInput(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) return { clear: true };
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 1) return null;
+  return { value: n };
+}
+function bindingLabel(value, available = {}) {
+  if (!value) return null;
+  if (value === "done") return { text: "→ Done", off: false };
+  if (typeof value === "string" && value.startsWith("status:")) {
+    if (!available.tst) return { text: "binding off: Task Status Tags not running", off: true };
+    return { text: `→ ${value.slice(7)}`, off: false };
+  }
+  return null;
+}
+function withWip(wip, uid, parsed) {
+  const next = { ...wip ?? {} };
+  if (parsed.clear) delete next[uid];
+  else next[uid] = parsed.value;
+  return next;
+}
+function withBind(bind, uid, value) {
+  const next = { ...bind ?? {} };
+  if (value) next[uid] = value;
+  else delete next[uid];
+  return next;
+}
+function withoutCollapsed(collapsed, uid) {
+  return (collapsed ?? []).filter((item) => item !== uid);
+}
+function withCollapsed(collapsed, uid) {
+  const list = collapsed ?? [];
+  return list.includes(uid) ? list : [...list, uid];
+}
+
 // src/view.js
 var STOP_EVENTS = ["mousedown", "mouseup", "click", "pointerdown", "pointerup", "dblclick"];
 var TOAST_MS = 4e3;
 var PENDING_MS = 3e3;
+var NO_BINDINGS = { bt: false, tst: false, statuses: [] };
+var READONLY_HINT = "Board metadata is from a newer version";
 var BoardView = class {
-  constructor({ nativeBoard, model, surface = "main", api = globalThis.roamAlphaAPI, session = null, readOnly } = {}) {
+  constructor({ nativeBoard, model, surface = "main", api = globalThis.roamAlphaAPI, session = null, readOnly, meta = null, bindings = null, boardUid = null } = {}) {
     this.api = api;
     this.nativeBoard = nativeBoard;
     this.session = session;
@@ -639,7 +1057,13 @@ var BoardView = class {
     this.readOnly = readOnly ?? (surface === "preview" || !session);
     const doc = nativeBoard.ownerDocument;
     this.doc = doc;
-    this.boardUid = model?.uid ?? session?.uid ?? null;
+    this.meta = meta;
+    this.bindings = bindings;
+    this.boardUid = boardUid ?? model?.uid ?? session?.uid ?? null;
+    this.lastModel = model ?? null;
+    this.expanded = /* @__PURE__ */ new Set();
+    this.filterQuery = "";
+    this.menu = null;
     this.isMac = /Mac|iPhone|iPad/.test(doc.defaultView?.navigator?.platform ?? "");
     this.columns = /* @__PURE__ */ new Map();
     this.cards = /* @__PURE__ */ new Map();
@@ -652,11 +1076,19 @@ var BoardView = class {
     this.root = doc.createElement("div");
     this.root.className = "pk-root";
     this.root.dataset.surface = surface;
+    if (this.boardUid) this.root.dataset.boardUid = this.boardUid;
     this.columnsEl = doc.createElement("div");
     this.columnsEl.className = "pk-columns";
     this.toastEl = doc.createElement("div");
     this.toastEl.className = "pk-toast";
     this.toastEl.hidden = true;
+    this.headerEl = null;
+    this.filterInput = null;
+    this.fullWidthButton = null;
+    if (!this.readOnly) this.buildBoardHeader();
+    this.emptyEl = this.buildEmpty();
+    this.columnsEl.append(this.emptyEl);
+    if (this.headerEl) this.root.append(this.headerEl);
     this.root.append(this.columnsEl, this.toastEl);
     this.addColumnButton = null;
     if (!this.readOnly) {
@@ -674,6 +1106,12 @@ var BoardView = class {
       this.listen(this.root, "focusin", (event) => this.onFocusIn(event));
       this.listen(this.root, "focusout", (event) => this.onFocusOut(event));
       this.cleanups.push(attachDrag(this));
+    }
+    if (typeof meta?.on === "function") {
+      const offMeta = meta.on("change", () => {
+        if (!this.disposed && this.lastModel) this.update(this.session?.model ?? this.lastModel);
+      });
+      if (typeof offMeta === "function") this.cleanups.push(offMeta);
     }
     if (typeof session?.on === "function") {
       const off = session.on("toast", ({ message } = {}) => this.toast(message));
@@ -706,6 +1144,176 @@ var BoardView = class {
       this.toastTimer = null;
     }, TOAST_MS);
   }
+  boardMeta() {
+    let value = null;
+    try {
+      value = this.boardUid && typeof this.meta?.get === "function" ? this.meta.get(this.boardUid) : null;
+    } catch {
+      value = null;
+    }
+    return value ?? {};
+  }
+  available() {
+    try {
+      return (typeof this.bindings?.available === "function" ? this.bindings.available() : null) ?? NO_BINDINGS;
+    } catch {
+      return NO_BINDINGS;
+    }
+  }
+  async setMeta(patch) {
+    if (this.readOnly || typeof this.meta?.set !== "function" || !this.boardUid) return null;
+    const liveColumnUids = this.model().columns.map((column) => column.uid);
+    const result = await this.meta.set(this.boardUid, patch, { liveColumnUids });
+    if (result && result.ok === false) this.toast(result.reason ? `Could not save: ${result.reason}` : "Could not save board settings");
+    return result;
+  }
+  buildBoardHeader() {
+    const doc = this.doc;
+    const header = doc.createElement("div");
+    header.className = "pk-board-header";
+    const input = doc.createElement("input");
+    input.className = "pk-filter";
+    input.type = "text";
+    input.placeholder = "Filter cards";
+    input.setAttribute("aria-label", "Filter cards");
+    input.hidden = true;
+    this.listen(input, "input", () => this.setFilter(input.value));
+    this.listen(input, "keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeFilter();
+    });
+    const full = doc.createElement("button");
+    full.className = "pk-full-width";
+    full.type = "button";
+    full.textContent = "Full width";
+    full.hidden = typeof this.meta?.set !== "function";
+    this.listen(full, "click", () => {
+      if (full.disabled) return;
+      this.setMeta({ fullWidth: !this.boardMeta().fullWidth });
+    });
+    header.append(input, full);
+    this.headerEl = header;
+    this.filterInput = input;
+    this.fullWidthButton = full;
+  }
+  buildEmpty() {
+    const doc = this.doc;
+    const el = doc.createElement("div");
+    el.className = "pk-empty";
+    el.hidden = true;
+    if (this.readOnly) {
+      el.textContent = "Empty board";
+      return el;
+    }
+    const seed = doc.createElement("button");
+    seed.type = "button";
+    seed.className = "pk-empty-seed";
+    seed.textContent = "To do / Doing / Done";
+    this.listen(seed, "click", () => {
+      if (typeof this.session?.addColumns === "function") this.session.addColumns(["To do", "Doing", "Done"]);
+    });
+    const add = doc.createElement("button");
+    add.type = "button";
+    add.className = "pk-empty-add";
+    add.textContent = "Add column";
+    this.listen(add, "click", () => this.addColumnAt(0));
+    el.append(seed, add);
+    return el;
+  }
+  setFilter(query) {
+    this.filterQuery = String(query ?? "");
+    this.applyFilter();
+  }
+  applyFilter() {
+    const query = this.filterQuery;
+    for (const column of this.lastModel?.columns ?? []) {
+      for (const card of column.cards) {
+        const entry = this.cards.get(card.uid);
+        if (entry) entry.el.classList.toggle("pk-dim", Boolean(query) && !matchesFilter(card.string, query));
+      }
+    }
+  }
+  openFilter() {
+    if (!this.filterInput) return false;
+    this.filterInput.hidden = false;
+    this.filterInput.focus({ preventScroll: true });
+    return true;
+  }
+  closeFilter() {
+    if (!this.filterInput) return;
+    this.filterInput.value = "";
+    this.filterInput.hidden = true;
+    this.setFilter("");
+    if (this.selectedUid && this.selectableEl(this.selectedUid)) this.select(this.selectedUid);
+  }
+  isCollapsed(uid) {
+    return Array.isArray(this.boardMeta().collapsed) && this.boardMeta().collapsed.includes(uid);
+  }
+  toggleChildren(uid) {
+    const entry = this.cards.get(uid);
+    if (!entry || this.editor.isEditing(uid)) return;
+    if (entry.expandedHost) {
+      this.collapseCard(uid, entry);
+      this.update(this.session?.model ?? this.lastModel);
+      return;
+    }
+    const host = this.doc.createElement("div");
+    host.className = "pk-expanded";
+    entry.body.after(host);
+    entry.body.hidden = true;
+    entry.expandedHost = host;
+    this.expanded.add(uid);
+    this.api.ui.components.renderBlock({ uid, el: host, open: true, "open?": true });
+    this.updateChips(entry, this.cardModel(uid));
+  }
+  collapseCard(uid, entry) {
+    const host = entry.expandedHost;
+    if (!host) return;
+    try {
+      this.api.ui.components.unmountNode({ el: host });
+    } finally {
+      host.remove();
+      entry.expandedHost = null;
+      entry.body.hidden = false;
+      this.expanded.delete(uid);
+    }
+  }
+  cardModel(uid) {
+    return this.locateCard(uid)?.card ?? null;
+  }
+  updateChips(entry, card) {
+    if (!card) return;
+    const chips = chipsFor(card, /* @__PURE__ */ new Date());
+    const expanded = Boolean(entry.expandedHost);
+    const signature = JSON.stringify([chips, expanded]);
+    entry.el.classList.toggle("pk-done", isDone(card));
+    if (entry.chipsSignature === signature) return;
+    entry.chipsSignature = signature;
+    entry.chipsEl?.remove();
+    entry.chipsEl = null;
+    if (!chips.length) return;
+    const doc = this.doc;
+    const footer = doc.createElement("div");
+    footer.className = "pk-card-chips";
+    for (const chip of chips) {
+      const el = doc.createElement(chip.kind === "children" ? "button" : "span");
+      el.className = `pk-chip pk-chip-${chip.kind}`;
+      el.textContent = chip.text;
+      if (chip.kind === "marker" && chip.done) el.classList.add("pk-chip-done");
+      if (chip.kind === "due" && chip.overdue) el.classList.add("pk-overdue");
+      if (chip.kind === "children") {
+        el.type = "button";
+        el.className += " pk-chip-children";
+        el.setAttribute("aria-pressed", expanded ? "true" : "false");
+        el.setAttribute("aria-label", expanded ? "Collapse children" : "Expand children");
+      }
+      footer.append(el);
+    }
+    entry.el.append(footer);
+    entry.chipsEl = footer;
+  }
   makeColumn(column) {
     const doc = this.doc;
     const el = doc.createElement("div");
@@ -719,10 +1327,21 @@ var BoardView = class {
     title.className = "pk-column-title";
     const count = doc.createElement("div");
     count.className = "pk-column-count";
-    header.append(title, count);
+    const menuButton = doc.createElement("button");
+    menuButton.className = "pk-column-menu-button";
+    menuButton.type = "button";
+    menuButton.textContent = "⋯";
+    menuButton.setAttribute("aria-label", "Column menu");
+    menuButton.setAttribute("aria-haspopup", "menu");
+    menuButton.hidden = this.readOnly;
+    menuButton.addEventListener("click", () => this.toggleMenu(column.uid));
+    header.append(title, count, menuButton);
+    const binding = doc.createElement("div");
+    binding.className = "pk-binding";
+    binding.hidden = true;
     const cardsEl = doc.createElement("div");
     cardsEl.className = "pk-cards";
-    el.append(header, cardsEl);
+    el.append(header, binding, cardsEl);
     let add = null;
     if (!this.readOnly) {
       add = doc.createElement("button");
@@ -735,7 +1354,7 @@ var BoardView = class {
       });
       el.append(add);
     }
-    const entry = { el, header, title, count, cardsEl, add, string: null };
+    const entry = { el, header, title, count, cardsEl, add, menuButton, binding, string: null };
     this.columns.set(column.uid, entry);
     return entry;
   }
@@ -749,7 +1368,7 @@ var BoardView = class {
     const body = doc.createElement("div");
     body.className = "pk-card-body";
     el.append(body);
-    const entry = { el, body, string: null };
+    const entry = { el, body, string: null, expandedHost: null, chips: null, chipsEl: null, chipsSignature: null };
     this.cards.set(card.uid, entry);
     return entry;
   }
@@ -778,6 +1397,19 @@ var BoardView = class {
   update(model) {
     if (this.disposed) return;
     if (model.uid) this.boardUid = model.uid;
+    this.lastModel = model;
+    if (this.boardUid) this.root.dataset.boardUid = this.boardUid;
+    const meta = this.boardMeta();
+    const available = this.available();
+    this.root.classList.toggle("pk-full", Boolean(meta.fullWidth));
+    if (this.fullWidthButton) {
+      this.fullWidthButton.classList.toggle("pk-active", Boolean(meta.fullWidth));
+      this.fullWidthButton.setAttribute("aria-pressed", meta.fullWidth ? "true" : "false");
+      this.fullWidthButton.disabled = Boolean(meta.readonly);
+      this.fullWidthButton.title = meta.readonly ? READONLY_HINT : "";
+    }
+    this.emptyEl.hidden = model.columns.length > 0;
+    if (this.addColumnButton) this.addColumnButton.hidden = model.columns.length === 0;
     const liveColumns = new Set(model.columns.map((column) => column.uid));
     const liveCards = /* @__PURE__ */ new Set();
     for (const column of model.columns) for (const card of column.cards) liveCards.add(card.uid);
@@ -786,6 +1418,7 @@ var BoardView = class {
     }
     for (const [uid, entry] of [...this.cards]) {
       if (liveCards.has(uid)) continue;
+      this.collapseCard(uid, entry);
       this.unmount(entry.body);
       entry.el.remove();
       this.cards.delete(uid);
@@ -793,6 +1426,7 @@ var BoardView = class {
     }
     for (const [uid, entry] of [...this.columns]) {
       if (liveColumns.has(uid)) continue;
+      if (this.menu?.uid === uid) this.closeMenu();
       this.unmount(entry.title);
       entry.el.remove();
       this.columns.delete(uid);
@@ -808,11 +1442,21 @@ var BoardView = class {
         this.render(entry.title, column.title);
         entry.string = column.title;
       }
-      entry.count.textContent = String(column.cards.length);
+      const wip = wipState(column.cards.length, meta.wip?.[column.uid]);
+      entry.count.textContent = wip.text;
+      entry.el.classList.toggle("pk-wip-over", wip.over);
+      const collapsed = this.isCollapsed(column.uid);
+      entry.el.classList.toggle("pk-collapsed", collapsed);
+      if (entry.add) entry.add.hidden = collapsed;
+      const label = bindingLabel(meta.bind?.[column.uid], available);
+      entry.binding.hidden = !label;
+      entry.binding.textContent = label ? label.text : "";
+      entry.binding.classList.toggle("pk-binding-off", Boolean(label?.off));
       const cardEls = [];
       for (const card of column.cards) {
         const cardEntry = this.cards.get(card.uid) ?? this.makeCard(card);
-        if (cardEntry.string !== card.string && !this.editor.isEditing(card.uid)) {
+        this.updateChips(cardEntry, card);
+        if (cardEntry.string !== card.string && !this.editor.isEditing(card.uid) && !cardEntry.expandedHost) {
           if (cardEntry.string !== null) this.unmount(cardEntry.body);
           cardEntry.body.textContent = "";
           this.render(cardEntry.body, card.string);
@@ -823,6 +1467,7 @@ var BoardView = class {
       this.place(entry.cardsEl, cardEls, null);
     }
     this.place(this.columnsEl, columnEls, this.addColumnButton);
+    this.applyFilter();
     this.flushPending();
     this.refocus();
   }
@@ -904,9 +1549,20 @@ var BoardView = class {
   onClick(event) {
     if (this.readOnly || this.disposed) return;
     const target = event.target;
-    if (!target?.closest || target.closest(".pk-editor")) return;
+    if (!target?.closest || target.closest(".pk-editor, .pk-expanded, .pk-menu, .pk-board-header, .pk-empty")) return;
+    const collapsedColumn = target.closest(".pk-column.pk-collapsed");
+    if (collapsedColumn && this.root.contains(collapsedColumn)) {
+      this.expandColumn(collapsedColumn.dataset.uid);
+      return;
+    }
+    const chip = target.closest(".pk-chip-children");
+    if (chip && this.root.contains(chip)) {
+      this.toggleChildren(chip.closest(".pk-card").dataset.uid);
+      return;
+    }
     const card = target.closest(".pk-card");
     if (card && this.root.contains(card)) {
+      if (this.cards.get(card.dataset.uid)?.expandedHost) return;
       if (!clickOpensEditor(chainOf(target, card))) return;
       this.editor.open("card", card.dataset.uid);
       return;
@@ -946,9 +1602,11 @@ var BoardView = class {
   run(action, uid, isHeader) {
     const model = this.model();
     if (action.type === "clear") {
-      this.clearSelection();
+      if (escapeStep({ filterQuery: this.filterQuery, hasSelection: Boolean(this.selectedUid) }) === "clear-filter") this.closeFilter();
+      else this.clearSelection();
       return true;
     }
+    if (action.type === "filter") return this.openFilter();
     if (isHeader) return this.runHeader(action, uid, model);
     const spot = this.locateCard(uid);
     if (!spot) return false;
@@ -963,12 +1621,15 @@ var BoardView = class {
       case "select-adjacent": {
         const adjacent = model.columns[columnIndex + action.delta];
         if (!adjacent) return true;
-        const target = adjacent.cards[Math.min(rowIndex, adjacent.cards.length - 1)];
+        const target = this.isCollapsed(adjacent.uid) ? null : adjacent.cards[Math.min(rowIndex, adjacent.cards.length - 1)];
         this.select(target ? target.uid : adjacent.uid);
         return true;
       }
+      case "toggle-children":
+        this.toggleChildren(uid);
+        return true;
       case "edit":
-        this.editor.open("card", uid);
+        if (!this.cards.get(uid)?.expandedHost) this.editor.open("card", uid);
         return true;
       case "move-card-column": {
         const adjacent = model.columns[columnIndex + action.delta];
@@ -1001,7 +1662,8 @@ var BoardView = class {
     const { column, columnIndex } = spot;
     switch (action.type) {
       case "edit-title":
-        this.editor.open("title", uid);
+        if (this.isCollapsed(uid)) this.expandColumn(uid);
+        else this.editor.open("title", uid);
         return true;
       case "move-column": {
         const to = columnIndex + action.delta;
@@ -1009,7 +1671,7 @@ var BoardView = class {
         return true;
       }
       case "select-first-card":
-        if (column.cards[0]) this.select(column.cards[0].uid);
+        if (column.cards[0] && !this.isCollapsed(uid)) this.select(column.cards[0].uid);
         return true;
       case "select-adjacent": {
         const adjacent = model.columns[columnIndex + action.delta];
@@ -1023,8 +1685,130 @@ var BoardView = class {
         return false;
     }
   }
+  expandColumn(uid) {
+    return this.setMeta({ collapsed: withoutCollapsed(this.boardMeta().collapsed, uid) });
+  }
+  toggleMenu(uid) {
+    if (this.menu?.uid === uid) {
+      this.closeMenu();
+      return;
+    }
+    this.openMenu(uid);
+  }
+  closeMenu() {
+    const menu = this.menu;
+    if (!menu) return;
+    this.menu = null;
+    menu.cleanup();
+    menu.el.remove();
+    menu.button?.setAttribute("aria-expanded", "false");
+  }
+  openMenu(uid) {
+    this.closeMenu();
+    const entry = this.columns.get(uid);
+    if (!entry || this.readOnly) return;
+    const doc = this.doc;
+    const meta = this.boardMeta();
+    const locked = Boolean(meta.readonly) || typeof this.meta?.set !== "function";
+    const el = doc.createElement("div");
+    el.className = "pk-menu";
+    el.setAttribute("role", "menu");
+    const item = (text, onClick, { disabled = false, checked = null, className = "" } = {}) => {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = `pk-menu-item ${className}`.trim();
+      button.setAttribute("role", checked === null ? "menuitem" : "menuitemradio");
+      if (checked !== null) button.setAttribute("aria-checked", checked ? "true" : "false");
+      button.textContent = (checked === null ? "" : checked ? "● " : "○ ") + text;
+      if (disabled) {
+        button.disabled = true;
+        if (meta.readonly) button.title = READONLY_HINT;
+      }
+      button.addEventListener("click", () => onClick(button));
+      el.append(button);
+      return button;
+    };
+    const heading = (text) => {
+      const div = doc.createElement("div");
+      div.className = "pk-menu-heading";
+      div.textContent = text;
+      el.append(div);
+    };
+    item("Rename", () => {
+      this.closeMenu();
+      this.editor.open("title", uid);
+    });
+    const wipButton = item("WIP limit…", () => {
+      const row = doc.createElement("input");
+      row.type = "number";
+      row.min = "1";
+      row.step = "1";
+      row.className = "pk-wip-input";
+      row.placeholder = "No limit";
+      row.value = meta.wip?.[uid] ? String(meta.wip[uid]) : "";
+      row.setAttribute("aria-label", "WIP limit");
+      row.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        event.stopPropagation();
+        const parsed = parseWipInput(row.value);
+        if (!parsed) return;
+        this.closeMenu();
+        this.setMeta({ wip: withWip(this.boardMeta().wip, uid, parsed) });
+      });
+      wipButton.replaceWith(row);
+      row.focus();
+    }, { disabled: locked });
+    heading("Binding");
+    const available = this.available();
+    const current = meta.bind?.[uid] ?? null;
+    const choose = (value) => {
+      this.closeMenu();
+      this.setMeta({ bind: withBind(this.boardMeta().bind, uid, value) });
+    };
+    item("None", () => choose(null), { disabled: locked, checked: !current });
+    item(available.bt ? "Done" : "Done (Better Tasks off)", () => choose("done"), { disabled: locked, checked: current === "done" });
+    if (available.tst) {
+      for (const name of available.statuses ?? []) {
+        item(name, () => choose(`status:${name}`), { disabled: locked, checked: current === `status:${name}` });
+      }
+    }
+    item("Collapse column", () => {
+      this.closeMenu();
+      this.setMeta({ collapsed: withCollapsed(this.boardMeta().collapsed, uid) });
+    }, { disabled: locked });
+    item("Use native view for this board", () => {
+      this.closeMenu();
+      this.setMeta({ native: true });
+    }, { disabled: locked });
+    entry.el.append(el);
+    entry.menuButton.setAttribute("aria-expanded", "true");
+    const onOutside = (event) => {
+      if (el.contains(event.target) || entry.menuButton.contains(event.target)) return;
+      this.closeMenu();
+    };
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeMenu();
+      entry.menuButton.focus({ preventScroll: true });
+    };
+    doc.addEventListener("mousedown", onOutside, true);
+    doc.addEventListener("keydown", onKey, true);
+    this.menu = {
+      uid,
+      el,
+      button: entry.menuButton,
+      cleanup: () => {
+        doc.removeEventListener("mousedown", onOutside, true);
+        doc.removeEventListener("keydown", onKey, true);
+      }
+    };
+  }
   dispose() {
     this.disposed = true;
+    this.closeMenu();
     this.pending = null;
     clearTimeout(this.toastTimer);
     this.toastTimer = null;
@@ -1033,7 +1817,10 @@ var BoardView = class {
     } catch {
     }
     for (const cleanup of this.cleanups.splice(0)) cleanup();
-    for (const entry of this.cards.values()) this.unmount(entry.body);
+    for (const [uid, entry] of this.cards) {
+      this.collapseCard(uid, entry);
+      this.unmount(entry.body);
+    }
     for (const entry of this.columns.values()) this.unmount(entry.title);
     this.cards.clear();
     this.columns.clear();
@@ -1118,7 +1905,10 @@ function planAddCard(model, columnUid, finalIndex, string = "", uid) {
         open: true,
         childCount: 0,
         childTodo: { done: 0, total: 0 },
-        marker: markerOf(string)
+        marker: markerOf(string),
+        status: null,
+        due: null,
+        refCount: 0
       });
       renumber(column.cards);
       return finish(next);
@@ -1138,24 +1928,39 @@ function planAddColumn(model, finalIndex, title = "", uid) {
     }
   };
 }
+function planAddColumns(model, titles, uids) {
+  const clean = (titles ?? []).map((title) => String(title ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim());
+  if (!clean.length || !Array.isArray(uids) || uids.length !== clean.length || uids.some((uid) => !uid)) return null;
+  return {
+    writes: [{ op: "markdown", parent: model.uid, order: "last", markdown: clean.map((title) => `- ${title}`).join("\n"), uids }],
+    apply(current) {
+      const next = cloneModel(current);
+      clean.forEach((title, i) => next.columns.push({ uid: uids[i], title, order: next.columns.length, cards: [] }));
+      return finish(next);
+    }
+  };
+}
 
 // src/source/native-children.js
 var native_children_default = {
   kind: "native-children",
   pattern: BOARD_PATTERN,
-  read(boardUid, api = globalThis.roamAlphaAPI) {
-    return boardFromPull(api.data.pull(BOARD_PATTERN, [":block/uid", boardUid]));
+  read(boardUid, api = globalThis.roamAlphaAPI, options) {
+    return boardFromPull(api.data.pull(BOARD_PATTERN, [":block/uid", boardUid]), options);
   },
   planMove: planMoveCard,
   planMoveColumn,
   planAdd: planAddCard,
   planAddColumn,
+  planAddColumns,
   async execute(write, api = globalThis.roamAlphaAPI) {
     const location = { "parent-uid": write.parent, order: write.order };
     if (write.op === "move") {
       await api.data.block.move({ location, block: { uid: write.uid } });
     } else if (write.op === "create") {
       await api.data.block.create({ location, block: { uid: write.uid, string: write.string ?? "" } });
+    } else if (write.op === "markdown") {
+      await api.data.block.fromMarkdown({ location, "markdown-string": write.markdown });
     } else {
       throw new Error(`Unknown write op: ${write.op}`);
     }
@@ -1178,13 +1983,15 @@ async function withBoardLock(name, fn, nav = globalThis.navigator) {
 var registry = /* @__PURE__ */ new Map();
 var keyOf = (model) => model.renderKey ?? model.fingerprint;
 var BoardSession = class {
-  constructor(uid, { api, source }) {
+  constructor(uid, { api, source, statusOf = null, afterMove = null }) {
     this.uid = uid;
+    this.statusOf = statusOf;
+    this.afterMove = afterMove;
     this.api = api;
     this.source = source;
     this.views = /* @__PURE__ */ new Set();
     this.entity = `[:block/uid ${JSON.stringify(uid)}]`;
-    this.model = source.read(uid, api);
+    this.model = source.read(uid, api, { statusOf });
     this.listeners = /* @__PURE__ */ new Map();
     this.queue = Promise.resolve();
     this.inflight = false;
@@ -1226,7 +2033,7 @@ var BoardSession = class {
     }
     let next;
     try {
-      next = this.source.read(this.uid, this.api);
+      next = this.source.read(this.uid, this.api, { statusOf: this.statusOf });
     } catch (error) {
       console.warn("[plexus-kanban] Board re-read failed", this.uid, error);
       return;
@@ -1247,8 +2054,21 @@ var BoardSession = class {
     this.model = next;
     this.paint();
   }
-  move(cardUid, toColumnUid, finalIndex) {
-    return this.enqueue((model) => this.source.planMove(model, cardUid, toColumnUid, finalIndex));
+  async move(cardUid, toColumnUid, finalIndex) {
+    let fromColumnUid = null;
+    const result = await this.enqueue((model) => {
+      fromColumnUid = indexOfCard(model, cardUid)?.column.uid ?? null;
+      return this.source.planMove(model, cardUid, toColumnUid, finalIndex);
+    });
+    if (result.ok && this.afterMove && fromColumnUid && fromColumnUid !== toColumnUid) {
+      try {
+        await this.afterMove(cardUid, toColumnUid);
+      } catch (error) {
+        console.warn("[plexus-kanban] After-move hook failed", this.uid, error);
+        this.emit("toast", { message: `binding off: ${error?.message || error}` });
+      }
+    }
+    return result;
   }
   moveColumn(columnUid, finalIndex) {
     return this.enqueue((model) => this.source.planMoveColumn(model, columnUid, finalIndex));
@@ -1260,6 +2080,12 @@ var BoardSession = class {
   addColumn(finalIndex, title = "") {
     const uid = this.newUid();
     return this.enqueue((model) => this.source.planAddColumn(model, finalIndex, title, uid), uid);
+  }
+  async addColumns(titles) {
+    const list = Array.isArray(titles) ? titles : [];
+    const uids = list.map(() => this.newUid());
+    const result = await this.enqueue((model) => this.source.planAddColumns(model, list, uids));
+    return result.ok ? { ok: true, uids } : result;
   }
   newUid() {
     return this.api.util?.generateUID?.() ?? `pk${Math.random().toString(36).slice(2, 9)}`;
@@ -1302,7 +2128,7 @@ var BoardSession = class {
       outcome = await withBoardLock(
         `plexus-kanban:${this.api.graph?.name ?? ""}:${this.uid}`,
         async () => {
-          const fresh = await this.source.read(this.uid, this.api);
+          const fresh = await this.source.read(this.uid, this.api, { statusOf: this.statusOf });
           if (!fresh || fresh.fingerprint !== before.fingerprint) return { conflict: fresh };
           for (const write of plan.writes) await this.source.execute(write, this.api);
           return {};
@@ -1354,11 +2180,13 @@ var BoardSession = class {
     }
   }
 };
-function getSession(uid, { api = globalThis.roamAlphaAPI, source = native_children_default } = {}) {
+function getSession(uid, { api = globalThis.roamAlphaAPI, source = native_children_default, statusOf, afterMove } = {}) {
   let session = registry.get(uid);
   if (!session) {
-    session = new BoardSession(uid, { api, source });
+    session = new BoardSession(uid, { api, source, statusOf, afterMove });
     registry.set(uid, session);
+  } else if (afterMove) {
+    session.afterMove = afterMove;
   }
   return session;
 }
@@ -1375,6 +2203,9 @@ function disposeAllSessions() {
 }
 function sessionCount() {
   return registry.size;
+}
+function peekSession(uid) {
+  return registry.get(uid) ?? null;
 }
 function sessionFor(uid) {
   return registry.get(uid) ?? null;
@@ -1412,18 +2243,63 @@ function shouldCollapse({ open, surface, flag }) {
 function viewOptions({ nativeBoard, model, surface, api, session }) {
   return { nativeBoard, model, surface, api, session, readOnly: surface === "preview" };
 }
+function bindingToast(binding, reason) {
+  if (reason === "unavailable") {
+    return `binding off: ${binding === "done" ? "Better Tasks" : "Task Status Tags"} not running`;
+  }
+  return `binding off: ${reason}`;
+}
 function installDiscovery(lifecycle, {
   version = "development",
   doc = globalThis.document,
   api = globalThis.roamAlphaAPI,
+  win = globalThis.window ?? globalThis,
   Observer = globalThis.MutationObserver,
-  storage
+  storage,
+  meta = createMetadata({ api }),
+  bindings = createBindings({ win, api })
 } = {}) {
   const entries = /* @__PURE__ */ new Map();
   const warned = /* @__PURE__ */ new Set();
-  const markNative = (el, uid, error) => {
+  const reasons = /* @__PURE__ */ new WeakMap();
+  const listeners = /* @__PURE__ */ new Map();
+  const on = (event, fn) => {
+    let set = listeners.get(event);
+    if (!set) listeners.set(event, set = /* @__PURE__ */ new Set());
+    set.add(fn);
+    return () => set.delete(fn);
+  };
+  const emit = (event, payload) => {
+    for (const fn of [...listeners.get(event) ?? []]) {
+      try {
+        fn(payload);
+      } catch (error) {
+        console.warn("[plexus-kanban] Listener failed", event, error);
+      }
+    }
+  };
+  const statusOf = (text) => {
+    const tags = win?.RoamTaskStatusTags;
+    if (typeof tags?.statusOf !== "function") return void 0;
+    return tags.statusOf(text) ?? null;
+  };
+  const openSession = (uid) => getSession(uid, {
+    api,
+    statusOf,
+    afterMove: async (cardUid, toColumnUid) => {
+      const binding = meta.get(uid).bind?.[toColumnUid];
+      if (!binding) return;
+      const session = sessionFor(uid);
+      const found = session?.model ? indexOfCard(session.model, cardUid) : null;
+      if (!found) return;
+      const result = await bindings.apply(binding, found.card);
+      if (!result.ok) session.emit("toast", { message: bindingToast(binding, result.reason) });
+    }
+  });
+  const markNative = (el, uid, error, reason = "failed") => {
     el.classList.remove("pk-claimed");
     el.classList.add("pk-native");
+    reasons.set(el, reason);
     const key = uid ?? "?";
     if (error && !warned.has(key)) {
       warned.add(key);
@@ -1452,9 +2328,11 @@ function installDiscovery(lifecycle, {
   const release = (el, entry) => {
     entries.delete(el);
     try {
+      entry.off?.();
       entry.view.dispose();
     } finally {
       entry.session.removeView(entry.view);
+      emit("unmount", { boardUid: entry.uid });
     }
   };
   const claimBoard = (el) => {
@@ -1472,13 +2350,16 @@ function installDiscovery(lifecycle, {
       if (!uid) return markNative(el, uid);
       const pulled = api.data.pull("[:block/string]", [":block/uid", uid]);
       if (!isBoardString(pulled?.[":block/string"])) return markNative(el, uid);
-      session = getSession(uid, { api });
+      if (meta.get(uid).native === true) return markNative(el, uid, null, "meta");
+      session = openSession(uid);
       if (!session.model) throw new Error("board model unavailable");
       const surface = surfaceOf(el);
-      view = new BoardView(viewOptions({ nativeBoard: el, model: session.model, surface, api, session }));
+      view = new BoardView({ ...viewOptions({ nativeBoard: el, model: session.model, surface, api, session }), meta, bindings, boardUid: uid });
       session.addView(view);
       el.classList.add("pk-claimed");
-      entries.set(el, { view, session, uid });
+      const off = session.on("change", () => emit("change", { boardUid: uid }));
+      entries.set(el, { view, session, uid, off });
+      emit("mount", { boardUid: uid, surface });
       collapseOnce(uid, session.model, surface);
     } catch (error) {
       if (view) {
@@ -1496,6 +2377,25 @@ function installDiscovery(lifecycle, {
         }
       }
       markNative(el, uid, error);
+    }
+  };
+  const onMetaChange = () => {
+    for (const [el, entry] of [...entries]) {
+      if (meta.get(entry.uid).native !== true) continue;
+      try {
+        release(el, entry);
+      } catch (error) {
+        console.warn("[plexus-kanban] View cleanup failed", entry.uid, error);
+      }
+      markNative(el, entry.uid, null, "meta");
+    }
+    for (const el of [...doc.querySelectorAll(".kanban-board.pk-native")]) {
+      if (reasons.get(el) !== "meta") continue;
+      const uid = boardUidOf(el);
+      if (!uid || meta.get(uid).native === true) continue;
+      el.classList.remove("pk-native");
+      reasons.delete(el);
+      claimBoard(el);
     }
   };
   const sweep = () => {
@@ -1528,22 +2428,334 @@ function installDiscovery(lifecycle, {
         console.warn("[plexus-kanban] View cleanup failed", entry.uid, error);
       }
     }
+    offMeta();
+    meta.dispose();
     disposeAllSessions();
+    listeners.clear();
     for (const board of doc.querySelectorAll(".kanban-board")) board.classList.remove("pk-claimed", "pk-native");
     delete globalThis.__PK_DIAG;
     delete globalThis.__PLEXUS_KANBAN_VERSION;
   };
+  const offMeta = meta.on("change", onMetaChange);
   globalThis.__PLEXUS_KANBAN_VERSION = version;
   globalThis.__PK_DIAG = { version, views: () => entries.size, sessions: () => sessionCount(), session: (uid) => sessionFor(uid) };
   lifecycle.add(releaseAll);
   lifecycle.observer(new Observer(scanAdded), doc.body, { childList: true, subtree: true });
   for (const board of doc.querySelectorAll(".kanban-board")) claimBoard(board);
-  return { claimBoard, scanAdded, releaseAll };
+  return { claimBoard, scanAdded, releaseAll, meta, bindings, on, session: openSession };
+}
+
+// src/public-api.js
+var API_VERSION = 1;
+var API_EVENTS = Object.freeze(["change", "mount", "unmount"]);
+var CAPABILITIES = Object.freeze(["boards", "move", "add", "wip"]);
+var EVENTS = new Set(API_EVENTS);
+var LIST_QUERY = `[:find ?uid ?s ?pu ?pt :where [?b :block/string ?s] [(re-pattern "(?i)kanban") ?re] [(re-find ?re ?s)] [?b :block/uid ?uid] [?b :block/page ?p] [?p :block/uid ?pu] [?p :node/title ?pt]]`;
+var COUNT_PATTERN = "[{:block/children [:block/uid {:block/children [:block/uid]}]}]";
+var PARENTS_PATTERN = "[:block/uid :block/string {:block/parents [:block/uid :block/string]}]";
+var DEPTH_PATTERN = "[:block/uid {:block/parents [:block/uid]}]";
+var bareUid = (raw) => String(raw ?? "").trim().replace(/^\(\(/, "").replace(/\)\)$/, "");
+function positionToIndex(position2) {
+  if (position2 === void 0 || position2 === null || position2 === "bottom") return Infinity;
+  if (position2 === "top") return 0;
+  const number = Number(position2);
+  return Number.isFinite(number) ? number : Infinity;
+}
+function fire(win, type, detail) {
+  try {
+    const Ctor = win.CustomEvent ?? globalThis.CustomEvent;
+    if (typeof win.dispatchEvent !== "function" || typeof Ctor !== "function") return;
+    win.dispatchEvent(new Ctor(type, { detail }));
+  } catch {
+  }
+}
+function createPublicApi({ api = globalThis.roamAlphaAPI, version = "development", openSession, peekSession: peekSession2, meta, events }) {
+  const pull = (pattern, uid) => api.data.pull(pattern, [":block/uid", uid]);
+  const stringOf = (uid) => pull("[:block/string]", uid)?.[":block/string"];
+  const boardOf = (raw) => {
+    const uid = bareUid(raw);
+    if (!uid) return null;
+    const hit = pull(PARENTS_PATTERN, uid);
+    if (!hit) return null;
+    if (isBoardString(hit[":block/string"])) return uid;
+    const boards = (hit[":block/parents"] ?? []).filter((parent) => isBoardString(parent[":block/string"]));
+    if (boards.length <= 1) return boards[0]?.[":block/uid"] ?? null;
+    const depth = (parent) => (pull(DEPTH_PATTERN, parent[":block/uid"])?.[":block/parents"] ?? []).length;
+    return boards.reduce((best, parent) => depth(parent) > depth(best) ? parent : best)[":block/uid"];
+  };
+  const withSession = async (boardUid, fn) => {
+    const existed = peekSession2(boardUid);
+    const session = openSession(boardUid);
+    try {
+      return await fn(session);
+    } finally {
+      if (!existed && session.views.size === 0) session.dispose();
+    }
+  };
+  const findColumn = (model, ref) => {
+    const wanted = String(ref ?? "");
+    const bare = bareUid(wanted);
+    return indexOfColumn(model, bare)?.column ?? model.columns.find((column) => column.title === wanted) ?? null;
+  };
+  const readBoard = (session, boardUid) => {
+    const model = session.model;
+    if (!model) return null;
+    const view = meta.get(boardUid);
+    return {
+      uid: model.uid,
+      columns: model.columns.map((column) => ({
+        uid: column.uid,
+        title: column.title,
+        wip: view.wip?.[column.uid] ?? null,
+        binding: view.bind?.[column.uid] ?? null,
+        cards: column.cards.map((card) => ({
+          uid: card.uid,
+          string: card.string,
+          marker: card.marker,
+          status: card.status ?? null,
+          due: card.due ?? null,
+          children: { done: card.childTodo.done, total: card.childTodo.total }
+        }))
+      }))
+    };
+  };
+  const listeners = /* @__PURE__ */ new Map();
+  const on = (event, fn) => {
+    if (!EVENTS.has(event) || typeof fn !== "function") return () => {
+    };
+    let set = listeners.get(event);
+    if (!set) listeners.set(event, set = /* @__PURE__ */ new Set());
+    set.add(fn);
+    return () => set.delete(fn);
+  };
+  const offs = API_EVENTS.map((event) => events?.on?.(event, (payload) => {
+    for (const fn of [...listeners.get(event) ?? []]) {
+      try {
+        fn(payload);
+      } catch (error) {
+        console.warn("[plexus-kanban] Listener failed", event, error);
+      }
+    }
+  }));
+  const publicApi = {
+    apiVersion: API_VERSION,
+    version,
+    capabilities: [...CAPABILITIES],
+    isAvailable: () => true,
+    listBoards({ pageUid } = {}) {
+      const rows = api.data.q(LIST_QUERY) ?? [];
+      const out = [];
+      for (const [uid, string, pUid, pageTitle] of rows) {
+        if (!isBoardString(string) || pageUid && pUid !== bareUid(pageUid)) continue;
+        const tree = pull(COUNT_PATTERN, uid);
+        const columns = tree?.[":block/children"] ?? [];
+        const cards = columns.reduce((sum, column) => sum + (column[":block/children"]?.length ?? 0), 0);
+        out.push({ uid, pageUid: pUid, pageTitle, columns: columns.length, cards });
+      }
+      return out;
+    },
+    boardOf,
+    read(boardUid) {
+      const uid = bareUid(boardUid);
+      if (!isBoardString(stringOf(uid))) return null;
+      const existed = peekSession2(uid);
+      const session = openSession(uid);
+      try {
+        return readBoard(session, uid);
+      } finally {
+        if (!existed && session.views.size === 0) session.dispose();
+      }
+    },
+    async moveCard({ uid, toColumn, position: position2 } = {}) {
+      const cardUid = bareUid(uid);
+      const boardUid = boardOf(cardUid);
+      if (!boardUid || boardUid === cardUid) return { ok: false, reason: "no-card" };
+      return withSession(boardUid, async (session) => {
+        if (!indexOfCard(session.model, cardUid)) return { ok: false, reason: "no-card" };
+        const column = findColumn(session.model, toColumn);
+        if (!column) return { ok: false, reason: "no-column" };
+        return session.move(cardUid, column.uid, positionToIndex(position2));
+      });
+    },
+    async addCard({ boardUid, column, string = "", position: position2 } = {}) {
+      const uid = bareUid(boardUid);
+      if (!isBoardString(stringOf(uid))) return { ok: false, reason: "no-board" };
+      return withSession(uid, async (session) => {
+        const target = findColumn(session.model, column);
+        if (!target) return { ok: false, reason: "no-column" };
+        return session.addCard(target.uid, positionToIndex(position2), String(string ?? ""));
+      });
+    },
+    async addColumn({ boardUid, title = "", position: position2 } = {}) {
+      const uid = bareUid(boardUid);
+      if (!isBoardString(stringOf(uid))) return { ok: false, reason: "no-board" };
+      return withSession(uid, (session) => session.addColumn(positionToIndex(position2), String(title ?? "")));
+    },
+    async open(boardUid, { sidebar = false } = {}) {
+      const uid = bareUid(boardUid);
+      const ui = api.ui;
+      if (sidebar) await ui.rightSidebar.addWindow({ window: { type: "block", "block-uid": uid } });
+      else await ui.mainWindow.openBlock({ block: { uid } });
+      return { ok: true };
+    },
+    on
+  };
+  Object.defineProperty(publicApi, "dispose", { value: () => offs.forEach((off) => off?.()), enumerable: false });
+  return Object.freeze(publicApi);
+}
+function installPublicApi(lifecycle, deps, { win = globalThis.window ?? globalThis } = {}) {
+  const api = createPublicApi(deps);
+  win.PlexusKanban = api;
+  fire(win, "plexus-kanban:ready", { apiVersion: API_VERSION });
+  lifecycle.add(() => {
+    api.dispose();
+    if (win.PlexusKanban !== api) return;
+    delete win.PlexusKanban;
+    fire(win, "plexus-kanban:unload", { apiVersion: API_VERSION });
+  });
+  return api;
+}
+
+// src/ai-tools.js
+var AI_TOOLS_KEY = "plexus-kanban";
+var LIST_CAP = 200;
+var str = (description) => ({ type: "string", description });
+var position = { description: 'Where in the column: "top", "bottom" (default) or a zero-based number.', anyOf: [{ type: "string" }, { type: "number" }] };
+function createAiTools(kanban) {
+  const list = {
+    name: "kanban_list_boards",
+    scope: "read",
+    description: "Lists the Kanban boards in this graph with uid, page, column count and card count. Use it first to find a board uid.",
+    inputSchema: {
+      type: "object",
+      properties: { page: str("Only boards whose page title contains this text (case-insensitive), or this page uid.") },
+      additionalProperties: false
+    },
+    handler(args) {
+      const needle = String(args?.page ?? "").trim().toLowerCase();
+      const rows = kanban.listBoards().filter((row) => !needle || row.pageUid === bareUid(needle) || String(row.pageTitle ?? "").toLowerCase().includes(needle));
+      return { boards: rows.slice(0, LIST_CAP), count: rows.length, truncated: rows.length > LIST_CAP };
+    }
+  };
+  const read = {
+    name: "kanban_read_board",
+    scope: "read",
+    description: "Reads one Kanban board: its columns (uid, title, WIP limit, binding) and each column's cards (uid, text, task marker, status, due date, checklist progress).",
+    inputSchema: {
+      type: "object",
+      properties: { board: str("Board block uid, with or without (( )). Get it from kanban_list_boards.") },
+      required: ["board"],
+      additionalProperties: false
+    },
+    handler(args) {
+      const board = kanban.read(args?.board);
+      if (!board) throw new Error(`Not a Kanban board: ${args?.board}`);
+      return board;
+    }
+  };
+  const move = {
+    name: "kanban_move_card",
+    scope: "edit",
+    description: "Moves a card to a column (uid or exact title) of its board. A column bound to Done or a task status updates the task as well.",
+    inputSchema: {
+      type: "object",
+      properties: { card: str("Card block uid, with or without (( )). "), column: str("Target column uid or exact column title."), position },
+      required: ["card", "column"],
+      additionalProperties: false
+    },
+    async handler(args) {
+      const result = await kanban.moveCard({ uid: args?.card, toColumn: args?.column, position: args?.position });
+      if (!result.ok) throw new Error(`Card not moved: ${result.reason}`);
+      return { moved: true };
+    }
+  };
+  const add = {
+    name: "kanban_add_card",
+    scope: "edit",
+    description: "Adds a card with the given text to a column (uid or exact title) of a board. Returns the new card uid.",
+    inputSchema: {
+      type: "object",
+      properties: { board: str("Board block uid, with or without (( ))."), column: str("Column uid or exact column title."), text: str("Card text."), position },
+      required: ["board", "column", "text"],
+      additionalProperties: false
+    },
+    async handler(args) {
+      const result = await kanban.addCard({ boardUid: args?.board, column: args?.column, string: args?.text, position: args?.position });
+      if (!result.ok) throw new Error(`Card not added: ${result.reason}`);
+      return { uid: result.uid };
+    }
+  };
+  return [list, read, move, add];
+}
+var AI_META = Object.freeze({
+  name: "Plexus Kanban",
+  description: "Kanban boards on native {{[[kanban]]}} blocks: columns are child blocks and cards are their children."
+});
+function installAiTools(lifecycle, extensionAPI, kanban, { win = globalThis.window ?? globalThis } = {}) {
+  const tools = createAiTools(kanban);
+  const ai = extensionAPI?.ai;
+  if (typeof ai?.addTool === "function") {
+    const added = [];
+    for (const tool of tools) {
+      try {
+        ai.addTool({ name: tool.name, description: tool.description, scope: tool.scope, inputSchema: tool.inputSchema, handler: tool.handler });
+        added.push(tool.name);
+      } catch (error) {
+        console.warn("[plexus-kanban] AI tool not registered", tool.name, error);
+      }
+    }
+    lifecycle.add(() => {
+      for (const name of added.splice(0)) {
+        try {
+          ai.removeTool?.({ name });
+        } catch {
+        }
+      }
+    });
+  }
+  try {
+    win.RoamExtensionTools ?? (win.RoamExtensionTools = {});
+    const entry = { ...AI_META, tools: tools.map((tool) => ({ name: tool.name, description: tool.description, scope: tool.scope, inputSchema: tool.inputSchema, execute: tool.handler })) };
+    win.RoamExtensionTools[AI_TOOLS_KEY] = entry;
+    lifecycle.add(() => {
+      try {
+        if (win.RoamExtensionTools?.[AI_TOOLS_KEY] === entry) delete win.RoamExtensionTools[AI_TOOLS_KEY];
+      } catch {
+      }
+    });
+  } catch {
+  }
+  return tools;
 }
 
 // src/extension.js
 var VERSION = "0.1.0";
+var COMMAND_LABEL = "Plexus Kanban: Native view for this board";
 var activeLifecycle = null;
+function boardOfFocusTarget(target) {
+  const root = target?.closest?.(".pk-root");
+  if (root) return { board: root.dataset?.boardUid ?? null };
+  const native = target?.closest?.(".kanban-board");
+  if (native) return { board: boardUidOf(native) };
+  if (target?.closest?.(".bp3-portal, .bp3-overlay, .rm-command-palette")) return null;
+  return { board: null };
+}
+async function toggleNative({ api, doc, kanban, meta, lastBoard = null }) {
+  let boardUid = null;
+  try {
+    const focused = api.ui?.getFocusedBlock?.()?.["block-uid"];
+    if (focused) boardUid = kanban.boardOf(focused);
+  } catch (error) {
+    console.warn("[plexus-kanban] Focused block lookup failed", error);
+  }
+  if (!boardUid) boardUid = doc?.activeElement?.closest?.(".pk-root")?.dataset?.boardUid ?? null;
+  if (!boardUid) boardUid = lastBoard;
+  if (!boardUid) {
+    console.info("[plexus-kanban] No board has focus");
+    return { ok: false, reason: "no-board" };
+  }
+  return meta.set(boardUid, { native: !meta.get(boardUid).native });
+}
 async function onload({ extensionAPI, extension }) {
   if (!extensionAPI) throw new TypeError("Roam did not provide extensionAPI");
   if (activeLifecycle) await activeLifecycle.dispose();
@@ -1551,8 +2763,32 @@ async function onload({ extensionAPI, extension }) {
   activeLifecycle = lifecycle;
   try {
     installGuard(lifecycle);
-    installDiscovery(lifecycle, { version: extension?.version || VERSION });
-    console.info(`[plexus-kanban] Loaded v${extension?.version || VERSION}`);
+    const version = extension?.version || VERSION;
+    const api = globalThis.roamAlphaAPI;
+    const discovery = installDiscovery(lifecycle, { version });
+    const kanban = installPublicApi(lifecycle, {
+      api,
+      version,
+      openSession: discovery.session,
+      peekSession,
+      meta: discovery.meta,
+      events: { on: discovery.on }
+    });
+    installAiTools(lifecycle, extensionAPI, kanban);
+    let lastBoard = null;
+    if (typeof globalThis.document?.addEventListener === "function") {
+      lifecycle.event(globalThis.document, "focusin", (event) => {
+        const hit = boardOfFocusTarget(event.target);
+        if (hit) lastBoard = hit.board;
+      }, true);
+    }
+    if (extensionAPI.ui?.commandPalette) {
+      await lifecycle.command(extensionAPI.ui.commandPalette, {
+        label: COMMAND_LABEL,
+        callback: () => toggleNative({ api, doc: globalThis.document, kanban, meta: discovery.meta, lastBoard })
+      });
+    }
+    console.info(`[plexus-kanban] Loaded v${version}`);
   } catch (error) {
     if (activeLifecycle === lifecycle) activeLifecycle = null;
     await lifecycle.dispose().catch((cleanupError) => console.error(cleanupError));
@@ -1571,7 +2807,9 @@ async function onunload() {
 }
 var extension_default = { onload, onunload };
 export {
+  boardOfFocusTarget,
   extension_default as default,
   onload,
-  onunload
+  onunload,
+  toggleNative
 };

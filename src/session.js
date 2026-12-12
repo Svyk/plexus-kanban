@@ -1,3 +1,4 @@
+import { indexOfCard } from "./model/board.js";
 import nativeChildren from "./source/native-children.js";
 import { withBoardLock } from "./write-lock.js";
 
@@ -6,13 +7,15 @@ const registry = new Map();
 const keyOf = (model) => model.renderKey ?? model.fingerprint;
 
 class BoardSession {
-  constructor(uid, { api, source }) {
+  constructor(uid, { api, source, statusOf = null, afterMove = null }) {
     this.uid = uid;
+    this.statusOf = statusOf;
+    this.afterMove = afterMove;
     this.api = api;
     this.source = source;
     this.views = new Set();
     this.entity = `[:block/uid ${JSON.stringify(uid)}]`;
-    this.model = source.read(uid, api);
+    this.model = source.read(uid, api, { statusOf });
     this.listeners = new Map();
     this.queue = Promise.resolve();
     this.inflight = false;
@@ -59,7 +62,7 @@ class BoardSession {
     }
     let next;
     try {
-      next = this.source.read(this.uid, this.api);
+      next = this.source.read(this.uid, this.api, { statusOf: this.statusOf });
     } catch (error) {
       console.warn("[plexus-kanban] Board re-read failed", this.uid, error);
       return;
@@ -81,8 +84,21 @@ class BoardSession {
     this.paint();
   }
 
-  move(cardUid, toColumnUid, finalIndex) {
-    return this.enqueue((model) => this.source.planMove(model, cardUid, toColumnUid, finalIndex));
+  async move(cardUid, toColumnUid, finalIndex) {
+    let fromColumnUid = null;
+    const result = await this.enqueue((model) => {
+      fromColumnUid = indexOfCard(model, cardUid)?.column.uid ?? null;
+      return this.source.planMove(model, cardUid, toColumnUid, finalIndex);
+    });
+    if (result.ok && this.afterMove && fromColumnUid && fromColumnUid !== toColumnUid) {
+      try {
+        await this.afterMove(cardUid, toColumnUid);
+      } catch (error) {
+        console.warn("[plexus-kanban] After-move hook failed", this.uid, error);
+        this.emit("toast", { message: `binding off: ${error?.message || error}` });
+      }
+    }
+    return result;
   }
 
   moveColumn(columnUid, finalIndex) {
@@ -97,6 +113,13 @@ class BoardSession {
   addColumn(finalIndex, title = "") {
     const uid = this.newUid();
     return this.enqueue((model) => this.source.planAddColumn(model, finalIndex, title, uid), uid);
+  }
+
+  async addColumns(titles) {
+    const list = Array.isArray(titles) ? titles : [];
+    const uids = list.map(() => this.newUid());
+    const result = await this.enqueue((model) => this.source.planAddColumns(model, list, uids));
+    return result.ok ? { ok: true, uids } : result;
   }
 
   newUid() {
@@ -145,7 +168,7 @@ class BoardSession {
       outcome = await withBoardLock(
         `plexus-kanban:${this.api.graph?.name ?? ""}:${this.uid}`,
         async () => {
-          const fresh = await this.source.read(this.uid, this.api);
+          const fresh = await this.source.read(this.uid, this.api, { statusOf: this.statusOf });
           if (!fresh || fresh.fingerprint !== before.fingerprint) return { conflict: fresh };
           for (const write of plan.writes) await this.source.execute(write, this.api);
           return {};
@@ -202,11 +225,13 @@ class BoardSession {
   }
 }
 
-export function getSession(uid, { api = globalThis.roamAlphaAPI, source = nativeChildren } = {}) {
+export function getSession(uid, { api = globalThis.roamAlphaAPI, source = nativeChildren, statusOf, afterMove } = {}) {
   let session = registry.get(uid);
   if (!session) {
-    session = new BoardSession(uid, { api, source });
+    session = new BoardSession(uid, { api, source, statusOf, afterMove });
     registry.set(uid, session);
+  } else if (afterMove) {
+    session.afterMove = afterMove;
   }
   return session;
 }
@@ -225,6 +250,10 @@ export function disposeAllSessions() {
 
 export function sessionCount() {
   return registry.size;
+}
+
+export function peekSession(uid) {
+  return registry.get(uid) ?? null;
 }
 
 export function sessionFor(uid) {

@@ -207,3 +207,312 @@ body.bt-theme-dark .pk-root {
   padding-left: 0;
   margin-left: 0;
 }
+
+.pk-root .pk-board-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 0 4px;
+}
+
+.pk-root .pk-filter {
+  flex: 0 1 220px;
+  min-width: 0;
+  font: inherit;
+  padding: 2px 6px;
+  border: 1px solid var(--pk-border);
+  border-radius: 4px;
+  background: var(--pk-card-bg);
+  color: var(--pk-card-fg);
+}
+
+.pk-root .pk-filter[hidden] {
+  display: none;
+}
+
+.pk-root .pk-full-width {
+  appearance: none;
+  margin-left: auto;
+  border: 1px solid var(--pk-border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 8px;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.pk-root .pk-full-width[hidden] {
+  display: none;
+}
+
+.pk-root .pk-full-width:hover,
+.pk-root .pk-full-width:focus-visible,
+.pk-root .pk-full-width.pk-active {
+  opacity: 1;
+}
+
+.pk-root .pk-full-width:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.pk-root.pk-full .pk-column {
+  flex: 1 1 272px;
+  max-width: none;
+  width: auto;
+}
+
+.pk-root .pk-column {
+  position: relative;
+}
+
+.pk-root .pk-dim {
+  opacity: 0.35;
+}
+
+.pk-root .pk-card.pk-done .pk-card-body {
+  opacity: 0.55;
+}
+
+.pk-root .pk-card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.pk-root .pk-chip {
+  appearance: none;
+  display: inline-block;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid var(--pk-border);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  opacity: 0.8;
+}
+
+.pk-root .pk-chip-children {
+  cursor: pointer;
+}
+
+.pk-root .pk-chip-children:hover,
+.pk-root .pk-chip-children:focus-visible,
+.pk-root .pk-chip-children[aria-pressed="true"] {
+  opacity: 1;
+}
+
+.pk-root .pk-chip-done {
+  opacity: 0.6;
+}
+
+.pk-root .pk-chip.pk-overdue {
+  color: #c23030;
+  border-color: #c23030;
+  opacity: 1;
+}
+
+:root.bp3-dark .pk-root .pk-chip.pk-overdue,
+body.rm-dark-theme .pk-root .pk-chip.pk-overdue,
+body.roam-body.dark .pk-root .pk-chip.pk-overdue,
+body.bt-theme-dark .pk-root .pk-chip.pk-overdue {
+  color: #ff8a80;
+  border-color: #ff8a80;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.bp3-light) .pk-root .pk-chip.pk-overdue {
+    color: #ff8a80;
+    border-color: #ff8a80;
+  }
+}
+
+.pk-root .pk-expanded {
+  min-width: 0;
+  cursor: auto;
+}
+
+.pk-root .pk-column-count {
+  flex: 0 0 auto;
+}
+
+.pk-root .pk-column.pk-wip-over {
+  border-top: 3px solid #d9822b;
+}
+
+.pk-root .pk-column.pk-wip-over .pk-column-count {
+  color: #b86512;
+  font-weight: 600;
+  opacity: 1;
+}
+
+:root.bp3-dark .pk-root .pk-column.pk-wip-over .pk-column-count,
+body.rm-dark-theme .pk-root .pk-column.pk-wip-over .pk-column-count,
+body.roam-body.dark .pk-root .pk-column.pk-wip-over .pk-column-count,
+body.bt-theme-dark .pk-root .pk-column.pk-wip-over .pk-column-count {
+  color: #ffb366;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.bp3-light) .pk-root .pk-column.pk-wip-over .pk-column-count {
+    color: #ffb366;
+  }
+}
+
+.pk-root .pk-column-menu-button {
+  appearance: none;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.pk-root .pk-column-menu-button[hidden] {
+  display: none;
+}
+
+.pk-root .pk-column-menu-button:hover,
+.pk-root .pk-column-menu-button:focus-visible,
+.pk-root .pk-column-menu-button[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.pk-root .pk-binding {
+  margin: -4px 2px 8px;
+  font-size: 11px;
+  opacity: 0.65;
+}
+
+.pk-root .pk-binding[hidden] {
+  display: none;
+}
+
+.pk-root .pk-binding.pk-binding-off {
+  color: #b86512;
+  opacity: 1;
+}
+
+.pk-root .pk-menu {
+  position: absolute;
+  top: 34px;
+  right: 6px;
+  z-index: 20;
+  min-width: 200px;
+  padding: 4px;
+  border: 1px solid var(--pk-border);
+  border-radius: 6px;
+  background: var(--pk-card-bg);
+  color: var(--pk-card-fg);
+  box-shadow: 0 4px 14px rgba(16, 22, 26, 0.25);
+  font-weight: 400;
+}
+
+.pk-root .pk-menu-item {
+  appearance: none;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.pk-root .pk-menu-item:hover,
+.pk-root .pk-menu-item:focus-visible {
+  background: var(--pk-border);
+}
+
+.pk-root .pk-menu-item:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.pk-root .pk-menu-heading {
+  padding: 6px 8px 2px;
+  font-size: 11px;
+  opacity: 0.6;
+}
+
+.pk-root .pk-wip-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 2px 0;
+  padding: 4px 8px;
+  font: inherit;
+  border: 1px solid var(--pk-border);
+  border-radius: 4px;
+  background: var(--pk-column-bg);
+  color: inherit;
+}
+
+.pk-root .pk-column.pk-collapsed {
+  flex: 0 0 40px;
+  width: 40px;
+  padding: 8px 4px;
+  cursor: pointer;
+}
+
+.pk-root .pk-column.pk-collapsed .pk-cards,
+.pk-root .pk-column.pk-collapsed .pk-add-card,
+.pk-root .pk-column.pk-collapsed .pk-binding,
+.pk-root .pk-column.pk-collapsed .pk-column-menu-button {
+  display: none;
+}
+
+.pk-root .pk-column.pk-collapsed .pk-column-header {
+  flex-direction: column-reverse;
+  align-items: center;
+  padding: 0;
+}
+
+.pk-root .pk-column.pk-collapsed .pk-column-title {
+  flex: 0 1 auto;
+  writing-mode: vertical-rl;
+  cursor: pointer;
+}
+
+.pk-root .pk-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 4px;
+  opacity: 0.85;
+}
+
+.pk-root .pk-empty[hidden] {
+  display: none;
+}
+
+.pk-root .pk-empty button {
+  appearance: none;
+  border: 1px solid var(--pk-border);
+  border-radius: 4px;
+  background: var(--pk-card-bg);
+  color: var(--pk-card-fg);
+  font: inherit;
+  padding: 4px 10px;
+  cursor: pointer;
+}

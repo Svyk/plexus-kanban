@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { escapeStep } from "../src/view/filter.js";
 import { keyAction } from "../src/view/keys.js";
 
 const ev = (key, extra = {}) => ({ key, code: "", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...extra });
@@ -48,8 +49,8 @@ test("Meta and Ctrl are ignored so Cmd+Z and friends pass through", () => {
 });
 
 test("unhandled keys return null", () => {
-  assert.equal(card(ev(" ", { code: "Space" })), null);
-  assert.equal(card(ev("/", { code: "Slash" })), null);
+  assert.equal(card(ev(" ", { code: "Space", shiftKey: true })), null);
+  assert.equal(card(ev("?", { code: "Slash", shiftKey: true })), null);
   assert.equal(card(letter("KeyX")), null);
   assert.equal(card(ev("Tab")), null);
   assert.equal(card(ev("ArrowUp", { altKey: true })), null);
@@ -77,4 +78,22 @@ test("header mode", () => {
   assert.equal(header(letter("KeyN")), null);
   assert.equal(header(ev("ArrowLeft", { shiftKey: true })), null);
   assert.equal(header(ev("ArrowUp")), null);
+});
+
+test("Space toggles children in card mode only", () => {
+  assert.deepEqual(card(ev(" ", { code: "Space" })), { type: "toggle-children" });
+  assert.equal(header(ev(" ", { code: "Space" })), null);
+  assert.equal(card(ev(" ", { code: "Space", ctrlKey: true })), null);
+});
+
+test("slash opens the filter in card and header mode", () => {
+  assert.deepEqual(card(ev("/", { code: "Slash" })), { type: "filter" });
+  assert.deepEqual(header(ev("/", { code: "Slash" })), { type: "filter" });
+  assert.equal(card(ev("/", { code: "Slash", metaKey: true })), null);
+});
+
+test("Escape is a clear action that clears the filter before the selection", () => {
+  assert.deepEqual(card(ev("Escape")), { type: "clear" });
+  assert.equal(escapeStep({ filterQuery: "bug", hasSelection: true }), "clear-filter");
+  assert.equal(escapeStep({ filterQuery: "", hasSelection: true }), "clear-selection");
 });

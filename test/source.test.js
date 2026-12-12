@@ -135,3 +135,20 @@ test("execute maps writes to the data api", async () => {
   ]);
   await assert.rejects(source.execute({ op: "zap" }, api));
 });
+
+test("planAddColumns is on the source and execute runs fromMarkdown", async () => {
+  const m = model();
+  const plan = source.planAddColumns(m, ["A", "B"], ["u1", "u2"]);
+  assert.equal(plan.writes[0].op, "markdown");
+  const calls = [];
+  const api = { data: { block: { fromMarkdown: async (arg) => calls.push(arg) } } };
+  await source.execute(plan.writes[0], api);
+  assert.deepEqual(calls, [{ location: { "parent-uid": "BOARD", order: "last" }, "markdown-string": "- A\n- B" }]);
+});
+
+test("read passes statusOf through to the model", () => {
+  const raw = board([["TODO1", "To do", [["A1", "a #[[task-status/Blocked]]"]]]]);
+  const api = { data: { pull: () => raw } };
+  assert.equal(source.read("BOARD", api, { statusOf: () => "Hooked" }).columns[0].cards[0].status, "Hooked");
+  assert.equal(source.read("BOARD", api).columns[0].cards[0].status, "Blocked");
+});

@@ -80,6 +80,9 @@ export function planAddCard(model, columnUid, finalIndex, string = "", uid) {
         childCount: 0,
         childTodo: { done: 0, total: 0 },
         marker: markerOf(string),
+        status: null,
+        due: null,
+        refCount: 0,
       });
       renumber(column.cards);
       return finish(next);
@@ -96,6 +99,19 @@ export function planAddColumn(model, finalIndex, title = "", uid) {
       const next = cloneModel(current);
       next.columns.splice(index, 0, { uid, title, order: index, cards: [] });
       renumber(next.columns);
+      return finish(next);
+    },
+  };
+}
+
+export function planAddColumns(model, titles, uids) {
+  const clean = (titles ?? []).map((title) => String(title ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim());
+  if (!clean.length || !Array.isArray(uids) || uids.length !== clean.length || uids.some((uid) => !uid)) return null;
+  return {
+    writes: [{ op: "markdown", parent: model.uid, order: "last", markdown: clean.map((title) => `- ${title}`).join("\n"), uids }],
+    apply(current) {
+      const next = cloneModel(current);
+      clean.forEach((title, i) => next.columns.push({ uid: uids[i], title, order: next.columns.length, cards: [] }));
       return finish(next);
     },
   };

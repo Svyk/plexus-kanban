@@ -1,6 +1,6 @@
 import { DONE_COLUMN, todoState } from "../shared/kanban-helpers.js";
 
-export const BOARD_PATTERN = "[:block/uid :block/string :block/open {:block/children [:block/uid :block/string :block/order {:block/children [:block/uid :block/string :block/order :block/open {:block/children [:block/uid :block/string]}]}]}]";
+export const BOARD_PATTERN = "[:block/uid :block/string :block/open {:block/children [:block/uid :block/string :block/order {:block/children [:block/uid :block/string :block/order :block/open {:block/_refs [:block/uid]} {:block/children [:block/uid :block/string]}]}]}]";
 
 const BOARD_STRING = /\{\{\s*(\[\[)?kanban(\]\])?\s*\}\}/i;
 
@@ -16,7 +16,39 @@ export function markerOf(string) {
   return state === DONE_COLUMN ? "DONE" : "TODO";
 }
 
-function cardFrom(raw) {
+const DUE_CHILD = /^BT_attrDue::\s*(.+)$/;
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DATE_TITLE = new RegExp(`^(${MONTHS.join("|")}) (\\d{1,2})(?:st|nd|rd|th), (\\d{4})$`);
+const STATUS_BRACKET = /#\[\[task-status\/([^\]]+)\]\]/;
+const STATUS_PLAIN = /#task-status\/(\S+)/;
+
+export function dueLabel(raw) {
+  const title = String(raw).trim().replace(/^\[\[/, "").replace(/\]\]$/, "");
+  const hit = DATE_TITLE.exec(title);
+  return hit ? `${hit[1].slice(0, 3)} ${Number(hit[2])}` : title;
+}
+
+function dueOf(children) {
+  for (const child of children) {
+    const hit = DUE_CHILD.exec(child[":block/string"] ?? "");
+    if (hit) {
+      const raw = hit[1].trim();
+      return { raw, label: dueLabel(raw) };
+    }
+  }
+  return null;
+}
+
+function statusFrom(string, statusOf) {
+  if (typeof statusOf === "function") {
+    const hooked = statusOf(string);
+    if (hooked !== undefined) return hooked ?? null;
+  }
+  const hit = STATUS_BRACKET.exec(string) ?? STATUS_PLAIN.exec(string);
+  return hit ? hit[1] : null;
+}
+
+function cardFrom(raw, statusOf) {
   const string = raw[":block/string"] ?? "";
   const children = raw[":block/children"] ?? [];
   const childTodo = { done: 0, total: 0 };
@@ -31,14 +63,17 @@ function cardFrom(raw) {
     string,
     order: raw[":block/order"] ?? 0,
     open: raw[":block/open"] !== false,
-    childCount: children.length,
+    childCount: children.filter((child) => !/^BT_attr\w*::/.test(child[":block/string"] ?? "")).length,
     childTodo,
     marker: markerOf(string),
+    status: statusFrom(string, statusOf),
+    due: dueOf(children),
+    refCount: (raw[":block/_refs"] ?? []).length,
   };
 }
 
-function columnFrom(raw) {
-  const cards = [...(raw[":block/children"] ?? [])].sort(byOrder).map(cardFrom);
+function columnFrom(raw, statusOf) {
+  const cards = [...(raw[":block/children"] ?? [])].sort(byOrder).map((card) => cardFrom(card, statusOf));
   return {
     uid: raw[":block/uid"],
     title: raw[":block/string"] ?? "",
@@ -64,6 +99,9 @@ export function renderKey(model) {
       card.childTodo.done,
       card.childTodo.total,
       card.open,
+      card.status,
+      card.due?.raw ?? null,
+      card.refCount,
     ])),
   ]);
 }
@@ -82,9 +120,9 @@ export function indexOfCard(model, uid) {
   return null;
 }
 
-export function boardFromPull(pull) {
+export function boardFromPull(pull, { statusOf } = {}) {
   if (!pull) return null;
-  const columns = [...(pull[":block/children"] ?? [])].sort(byOrder).map(columnFrom);
+  const columns = [...(pull[":block/children"] ?? [])].sort(byOrder).map((column) => columnFrom(column, statusOf));
   const model = {
     uid: pull[":block/uid"],
     string: pull[":block/string"] ?? "",

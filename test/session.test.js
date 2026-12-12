@@ -273,3 +273,54 @@ test("external edit reconciles only while an expectation is pending", withNav(gr
   assert.equal(view.updates.length, 3);
   disposeAllSessions();
 }));
+
+// ---- M3: addColumns and afterMove ----
+
+test("addColumns: one markdown write, provisional uids reconcile with the refresh", withNav(grantAll, async () => {
+  disposeAllSessions();
+  const { api, tree } = writeSetup();
+  const seq = ["p1", "p2"];
+  api.util.generateUID = () => seq.shift();
+  let markdownCalls = 0;
+  api.data.block.fromMarkdown = async ({ location, "markdown-string": md }) => {
+    markdownCalls += 1;
+    assert.deepEqual(location, { "parent-uid": "BOARD", order: "last" });
+    md.split("\n").forEach((line, i) => tree.kids.push(blk(`real${i}`, line.slice(2))));
+    setTimeout(() => api.fire?.(), 0);
+  };
+  const session = getSession("BOARD", { api, source: nativeChildren });
+  api.data.addPullWatch = (pattern, entity, cb) => { api.fire = cb; };
+  session.dispose();
+  disposeAllSessions();
+  const again = getSession("BOARD", { api, source: nativeChildren });
+  const result = await again.addColumns(["X", "Y"]);
+  assert.deepEqual(result, { ok: true, uids: ["p1", "p2"] });
+  assert.equal(markdownCalls, 1);
+  assert.deepEqual(again.model.columns.slice(-2).map((c) => c.uid), ["p1", "p2"]);
+  await tick();
+  assert.deepEqual(again.model.columns.slice(-2).map((c) => c.uid), ["real0", "real1"]);
+  assert.equal(again.stats.reconciled, 1);
+  assert.equal(again.stats.conflicts, 0);
+  assert.deepEqual(await again.addColumns([]), { ok: false, reason: "noop" });
+  disposeAllSessions();
+}));
+
+test("afterMove fires only when the column changes, and its errors never escape", withNav(grantAll, async () => {
+  disposeAllSessions();
+  const { api } = writeSetup();
+  const session = getSession("BOARD", { api, source: nativeChildren });
+  const seen = [];
+  session.afterMove = async (card, to) => { seen.push([card, to]); if (to === "DONE1") throw new Error("nope"); };
+  const toasts = [];
+  session.on("toast", (t) => toasts.push(t.message));
+  await session.move("A1", "TODO1", 2);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(await session.move("B1", "DOING", 0), { ok: false, reason: "noop" });
+  assert.deepEqual(seen, []);
+  assert.deepEqual(await session.move("A2", "DOING", 0), { ok: true });
+  assert.deepEqual(seen, [["A2", "DOING"]]);
+  assert.deepEqual(await session.move("B2", "DONE1", 0), { ok: true });
+  assert.deepEqual(toasts, ["binding off: nope"]);
+  await tick();
+  disposeAllSessions();
+}));

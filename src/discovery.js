@@ -1,4 +1,6 @@
-import { isBoardString } from "./model/board.js";
+import { createBindings } from "./bindings.js";
+import { createMetadata } from "./metadata.js";
+import { indexOfCard, isBoardString } from "./model/board.js";
 import { BoardView } from "./view.js";
 import { disposeAllSessions, getSession, sessionCount, sessionFor } from "./session.js";
 
@@ -39,19 +41,68 @@ export function viewOptions({ nativeBoard, model, surface, api, session }) {
   return { nativeBoard, model, surface, api, session, readOnly: surface === "preview" };
 }
 
+export function bindingToast(binding, reason) {
+  if (reason === "unavailable") {
+    return `binding off: ${binding === "done" ? "Better Tasks" : "Task Status Tags"} not running`;
+  }
+  return `binding off: ${reason}`;
+}
+
 export function installDiscovery(lifecycle, {
   version = "development",
   doc = globalThis.document,
   api = globalThis.roamAlphaAPI,
+  win = globalThis.window ?? globalThis,
   Observer = globalThis.MutationObserver,
   storage,
+  meta = createMetadata({ api }),
+  bindings = createBindings({ win, api }),
 } = {}) {
   const entries = new Map();
   const warned = new Set();
+  const reasons = new WeakMap();
+  const listeners = new Map();
 
-  const markNative = (el, uid, error) => {
+  const on = (event, fn) => {
+    let set = listeners.get(event);
+    if (!set) listeners.set(event, (set = new Set()));
+    set.add(fn);
+    return () => set.delete(fn);
+  };
+  const emit = (event, payload) => {
+    for (const fn of [...(listeners.get(event) ?? [])]) {
+      try {
+        fn(payload);
+      } catch (error) {
+        console.warn("[plexus-kanban] Listener failed", event, error);
+      }
+    }
+  };
+
+  const statusOf = (text) => {
+    const tags = win?.RoamTaskStatusTags;
+    if (typeof tags?.statusOf !== "function") return undefined;
+    return tags.statusOf(text) ?? null;
+  };
+
+  const openSession = (uid) => getSession(uid, {
+    api,
+    statusOf,
+    afterMove: async (cardUid, toColumnUid) => {
+      const binding = meta.get(uid).bind?.[toColumnUid];
+      if (!binding) return;
+      const session = sessionFor(uid);
+      const found = session?.model ? indexOfCard(session.model, cardUid) : null;
+      if (!found) return;
+      const result = await bindings.apply(binding, found.card);
+      if (!result.ok) session.emit("toast", { message: bindingToast(binding, result.reason) });
+    },
+  });
+
+  const markNative = (el, uid, error, reason = "failed") => {
     el.classList.remove("pk-claimed");
     el.classList.add("pk-native");
+    reasons.set(el, reason);
     const key = uid ?? "?";
     if (error && !warned.has(key)) {
       warned.add(key);
@@ -83,9 +134,11 @@ export function installDiscovery(lifecycle, {
   const release = (el, entry) => {
     entries.delete(el);
     try {
+      entry.off?.();
       entry.view.dispose();
     } finally {
       entry.session.removeView(entry.view);
+      emit("unmount", { boardUid: entry.uid });
     }
   };
 
@@ -104,13 +157,16 @@ export function installDiscovery(lifecycle, {
       if (!uid) return markNative(el, uid);
       const pulled = api.data.pull("[:block/string]", [":block/uid", uid]);
       if (!isBoardString(pulled?.[":block/string"])) return markNative(el, uid);
-      session = getSession(uid, { api });
+      if (meta.get(uid).native === true) return markNative(el, uid, null, "meta");
+      session = openSession(uid);
       if (!session.model) throw new Error("board model unavailable");
       const surface = surfaceOf(el);
-      view = new BoardView(viewOptions({ nativeBoard: el, model: session.model, surface, api, session }));
+      view = new BoardView({ ...viewOptions({ nativeBoard: el, model: session.model, surface, api, session }), meta, bindings, boardUid: uid });
       session.addView(view);
       el.classList.add("pk-claimed");
-      entries.set(el, { view, session, uid });
+      const off = session.on("change", () => emit("change", { boardUid: uid }));
+      entries.set(el, { view, session, uid, off });
+      emit("mount", { boardUid: uid, surface });
       collapseOnce(uid, session.model, surface);
     } catch (error) {
       if (view) {
@@ -122,6 +178,26 @@ export function installDiscovery(lifecycle, {
         try { session.dispose(); } catch { /* already failing */ }
       }
       markNative(el, uid, error);
+    }
+  };
+
+  const onMetaChange = () => {
+    for (const [el, entry] of [...entries]) {
+      if (meta.get(entry.uid).native !== true) continue;
+      try {
+        release(el, entry);
+      } catch (error) {
+        console.warn("[plexus-kanban] View cleanup failed", entry.uid, error);
+      }
+      markNative(el, entry.uid, null, "meta");
+    }
+    for (const el of [...doc.querySelectorAll(".kanban-board.pk-native")]) {
+      if (reasons.get(el) !== "meta") continue;
+      const uid = boardUidOf(el);
+      if (!uid || meta.get(uid).native === true) continue;
+      el.classList.remove("pk-native");
+      reasons.delete(el);
+      claimBoard(el);
     }
   };
 
@@ -157,17 +233,21 @@ export function installDiscovery(lifecycle, {
         console.warn("[plexus-kanban] View cleanup failed", entry.uid, error);
       }
     }
+    offMeta();
+    meta.dispose();
     disposeAllSessions();
+    listeners.clear();
     for (const board of doc.querySelectorAll(".kanban-board")) board.classList.remove("pk-claimed", "pk-native");
     delete globalThis.__PK_DIAG;
     delete globalThis.__PLEXUS_KANBAN_VERSION;
   };
 
+  const offMeta = meta.on("change", onMetaChange);
   globalThis.__PLEXUS_KANBAN_VERSION = version;
   globalThis.__PK_DIAG = { version, views: () => entries.size, sessions: () => sessionCount(), session: (uid) => sessionFor(uid) };
   lifecycle.add(releaseAll);
   lifecycle.observer(new Observer(scanAdded), doc.body, { childList: true, subtree: true });
   for (const board of doc.querySelectorAll(".kanban-board")) claimBoard(board);
 
-  return { claimBoard, scanAdded, releaseAll };
+  return { claimBoard, scanAdded, releaseAll, meta, bindings, on, session: openSession };
 }

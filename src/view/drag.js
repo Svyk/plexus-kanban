@@ -121,6 +121,7 @@ export function attachDrag(view) {
     const skip = dragged();
     const cardsEl = columnEl.querySelector(".pk-cards");
     const cards = [...cardsEl.querySelectorAll(".pk-card")].filter((el) => el.dataset.uid !== skip);
+    if (columnEl.classList.contains("pk-collapsed")) return { index: cards.length, rects: [], cardsEl };
     const rects = cards.map((el) => el.getBoundingClientRect());
     const index = dropIndex(rects.map((r) => (r.top + r.bottom) / 2), event.clientY);
     return { index, rects, cardsEl };

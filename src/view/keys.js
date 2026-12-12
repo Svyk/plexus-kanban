@@ -18,6 +18,7 @@ export function keyAction(event, ctx = {}) {
   if (event.key === "Enter" && !shift && !alt) return { type: mode === "header" ? "edit-title" : "edit" };
 
   if (event.code === "KeyC" && !shift && !alt) return { type: "add-column" };
+  if ((event.code === "Slash" || event.key === "/") && !shift && !alt) return { type: "filter" };
 
   const direction = directionOf(event);
 
@@ -33,6 +34,7 @@ export function keyAction(event, ctx = {}) {
     return null;
   }
 
+  if (event.code === "Space" && !shift && !alt) return { type: "toggle-children" };
   if (event.code === "KeyN" && !alt) return { type: "add-card", where: shift ? "top" : "below" };
 
   if (!direction) return null;
