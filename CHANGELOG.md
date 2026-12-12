@@ -4,7 +4,11 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-08-03
+### Added
+
+- M1: read view over native boards, flash guard, outline collapse once, clean unload.
+
+## [0.0.1] - 2026-12-12 — scaffold
 
 ### Added
 

@@ -1,6 +1,7 @@
 import { createLifecycle } from "./lifecycle.js";
-import { installExampleFeature } from "./feature.js";
-import { createSettingsPanel, initializeSettings } from "./settings.js";
+import { installDiscovery, installGuard } from "./discovery.js";
+
+const VERSION = "0.1.0";
 
 let activeLifecycle = null;
 
@@ -11,10 +12,9 @@ export async function onload({ extensionAPI, extension }) {
   const lifecycle = createLifecycle();
   activeLifecycle = lifecycle;
   try {
-    await initializeSettings(extensionAPI);
-    await lifecycle.settingsPanel(extensionAPI, createSettingsPanel());
-    await installExampleFeature({ extensionAPI, lifecycle });
-    console.info(`[plexus-kanban] Loaded v${extension?.version || "development"}`);
+    installGuard(lifecycle);
+    installDiscovery(lifecycle, { version: extension?.version || VERSION });
+    console.info(`[plexus-kanban] Loaded v${extension?.version || VERSION}`);
   } catch (error) {
     if (activeLifecycle === lifecycle) activeLifecycle = null;
     await lifecycle.dispose().catch((cleanupError) => console.error(cleanupError));
@@ -36,4 +36,3 @@ export async function onunload() {
 }
 
 export default { onload, onunload };
-

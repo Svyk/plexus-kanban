@@ -1,6 +1,6 @@
 {
   "name": "plexus-kanban",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "description": "Plexus Kanban: a better board view over native Roam blocks",
   "type": "module",

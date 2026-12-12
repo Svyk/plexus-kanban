@@ -1,9 +1,81 @@
-/* Roam injects this stylesheet on load and removes it on unload. */
-:root {
-  --plexus-kanban-accent: var(--roam-color-primary, #106ba3);
+/* Roam injects this stylesheet on load and removes it on unload. Every rule is rooted at .pk-root. */
+.pk-root {
+  --pk-column-fallback: #f0f2f5;
+  --pk-card-fallback: #ffffff;
+  --pk-border-fallback: rgba(16, 22, 26, 0.15);
+  --pk-column-bg: var(--kanban-column-bg, var(--pk-column-fallback));
+  --pk-card-bg: var(--kanban-card-bg, var(--pk-card-fallback));
+  --pk-column-fg: var(--kanban-column-font-color, inherit);
+  --pk-card-fg: var(--kanban-card-font-color, inherit);
+  --pk-border: var(--pk-border-fallback);
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
 }
 
-.plexus-kanban__accent {
-  color: var(--plexus-kanban-accent);
+:root.bp3-dark .pk-root,
+body.rm-dark-theme .pk-root,
+body.roam-body.dark .pk-root,
+body.bt-theme-dark .pk-root {
+  --pk-column-fallback: #30404d;
+  --pk-card-fallback: #394b59;
+  --pk-border-fallback: rgba(255, 255, 255, 0.2);
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not(.bp3-light) .pk-root {
+    --pk-column-fallback: #30404d;
+    --pk-card-fallback: #394b59;
+    --pk-border-fallback: rgba(255, 255, 255, 0.2);
+  }
+}
+
+.pk-root .pk-columns {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 4px 0 8px;
+}
+
+.pk-root .pk-column {
+  flex: 0 0 272px;
+  width: 272px;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--pk-border);
+  border-radius: 6px;
+  background: var(--pk-column-bg);
+  color: var(--pk-column-fg);
+}
+
+.pk-root .pk-column-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 8px;
+  font-weight: 600;
+}
+
+.pk-root .pk-column-count {
+  opacity: 0.6;
+  font-weight: 400;
+}
+
+.pk-root .pk-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 8px;
+}
+
+.pk-root .pk-card {
+  padding: 8px;
+  border: 1px solid var(--pk-border);
+  border-radius: 6px;
+  background: var(--pk-card-bg);
+  color: var(--pk-card-fg);
+  overflow-wrap: anywhere;
+}
